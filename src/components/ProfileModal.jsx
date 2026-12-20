@@ -1,19 +1,14 @@
-import React, { useState, useRef } from "react";
-import { updateUserProfile, changeUserPassword } from "../api/ChatApi";
-
-// Eye icon toggle for password visibility
-const EyeIcon = ({ isOpen, className = "w-4 h-4" }) =>
-  isOpen ? (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  ) : (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24" />
-      <line x1="1" y1="1" x2="23" y2="23" />
-    </svg>
-  );
+import React, { useState, useRef, useEffect } from "react";
+import {
+  X,
+  Camera,
+  Trash2,
+  LogOut,
+  Eye,
+  EyeOff,
+} from "lucide-react";
+import { updateUserProfile, changeUserPassword, checkUsernameExists } from "../api/ChatApi";
+import PasswordStrengthIndicator from "./PasswordStrengthIndicator";
 
 const ProfileModal = ({
   isOpen,
@@ -23,12 +18,11 @@ const ProfileModal = ({
   onOpenDeleteConfirm,
   onOpenLogoutConfirm,
   onOpenLogin,
+  onOpenGuestUpgrade,
+  onOpenForgotPassword,
 }) => {
-  const isGuest = currentUser?.isGuest;
-
-  const isPasswordAlreadySet = Boolean(
-    currentUser?.isPasswordSet ?? currentUser?.passwordSet
-  );
+  const isGuest = Boolean(currentUser?.isGuest ?? currentUser?.guest);
+  const isPasswordAlreadySet = Boolean(currentUser?.isPasswordSet ?? currentUser?.passwordSet);
 
   // Profile picture state
   const [profilePicPreview, setProfilePicPreview] = useState(currentUser?.profilePic || null);
@@ -36,7 +30,15 @@ const ProfileModal = ({
   const [photoError, setPhotoError] = useState("");
   const [photoSuccess, setPhotoSuccess] = useState("");
 
-  // Change password accordion hidden by default
+  // Editable username state
+  const [usernameInput, setUsernameInput] = useState(currentUser?.username || "");
+  const [usernameExists, setUsernameExists] = useState(false);
+  const [checkingUsername, setCheckingUsername] = useState(false);
+  const [usernameLoading, setUsernameLoading] = useState(false);
+  const [usernameError, setUsernameError] = useState("");
+  const [usernameSuccess, setUsernameSuccess] = useState("");
+
+  // Password form toggle
   const [isPasswordFormOpen, setIsPasswordFormOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -49,6 +51,48 @@ const ProfileModal = ({
   const [passwordSuccess, setPasswordSuccess] = useState("");
 
   const fileInputRef = useRef(null);
+  const [prevProfileSync, setPrevProfileSync] = useState({
+    isOpen,
+    profilePic: currentUser?.profilePic || null,
+    username: currentUser?.username || "",
+  });
+
+  if (
+    prevProfileSync.isOpen !== isOpen ||
+    prevProfileSync.profilePic !== (currentUser?.profilePic || null) ||
+    prevProfileSync.username !== (currentUser?.username || "")
+  ) {
+    setPrevProfileSync({
+      isOpen,
+      profilePic: currentUser?.profilePic || null,
+      username: currentUser?.username || "",
+    });
+    if (isOpen) {
+      setProfilePicPreview(currentUser?.profilePic || null);
+      setUsernameInput(currentUser?.username || "");
+    }
+  }
+
+  useEffect(() => {
+    const trimmed = usernameInput.trim();
+    if (!isOpen || isGuest || !trimmed || trimmed.length < 2 || trimmed === currentUser?.username) {
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      setCheckingUsername(true);
+      try {
+        const res = await checkUsernameExists(trimmed);
+        setUsernameExists(Boolean(res?.exists));
+      } catch {
+        setUsernameExists(false);
+      } finally {
+        setCheckingUsername(false);
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [usernameInput, currentUser?.username, isOpen, isGuest]);
 
   if (!isOpen) return null;
 
@@ -57,7 +101,7 @@ const ProfileModal = ({
     if (!file) return;
 
     if (file.size > 2 * 1024 * 1024) {
-      setPhotoError("Image size must be less than 2MB");
+      setPhotoError("Image size must be under 2 MB.");
       return;
     }
 
@@ -71,10 +115,10 @@ const ProfileModal = ({
       try {
         setIsUploadingPhoto(true);
         await updateUserProfile({ profilePic: base64Data });
-        setPhotoSuccess("Profile picture updated successfully.");
+        setPhotoSuccess("Photo updated.");
         if (onProfileUpdated) onProfileUpdated();
       } catch (err) {
-        setPhotoError(err.message || "Failed to update profile picture");
+        setPhotoError(err.message || "Could not update photo.");
       } finally {
         setIsUploadingPhoto(false);
       }
@@ -82,91 +126,480 @@ const ProfileModal = ({
     reader.readAsDataURL(file);
   };
 
+  const handleRemovePhoto = async () => {
+    setPhotoError("");
+    setPhotoSuccess("");
+    try {
+      setIsUploadingPhoto(true);
+      await updateUserProfile({ removeProfilePic: true });
+      setProfilePicPreview(null);
+      setPhotoSuccess("Photo removed.");
+      if (onProfileUpdated) onProfileUpdated();
+    } catch (err) {
+      setPhotoError(err.message || "Could not remove photo.");
+    } finally {
+      setIsUploadingPhoto(false);
+    }
+  };
+
+  const handleSaveUsername = async (e) => {
+    e.preventDefault();
+    setUsernameError("");
+    setUsernameSuccess("");
+
+    const trimmed = usernameInput.trim();
+    if (trimmed.length < 2 || trimmed.length > 40) {
+      setUsernameError("Username must be between 2 and 40 characters.");
+      return;
+    }
+    if (trimmed === currentUser?.username) return;
+    if (usernameExists) {
+      setUsernameError("That username is already taken.");
+      return;
+    }
+
+    try {
+      setUsernameLoading(true);
+      await updateUserProfile({ username: trimmed });
+      setUsernameSuccess("Username updated.");
+      if (onProfileUpdated) onProfileUpdated();
+    } catch (err) {
+      setUsernameError(err.message || "Could not update username.");
+    } finally {
+      setUsernameLoading(false);
+    }
+  };
+
   const handlePasswordSubmit = async (e) => {
     e.preventDefault();
     setPasswordError("");
     setPasswordSuccess("");
 
-    if (isPasswordAlreadySet && !currentPassword.trim()) {
-      setPasswordError("Please enter your current password.");
+    if (isPasswordAlreadySet && !currentPassword) {
+      setPasswordError("Enter your current password.");
       return;
     }
-
     if (!newPassword || newPassword.length < 6) {
-      setPasswordError("New password must be at least 6 characters long.");
+      setPasswordError("New password must be at least 6 characters.");
       return;
     }
-
     if (newPassword !== confirmPassword) {
-      setPasswordError("New passwords do not match.");
+      setPasswordError("Passwords do not match.");
       return;
     }
 
     try {
       setPasswordLoading(true);
-      await changeUserPassword(currentPassword.trim(), newPassword.trim());
+      await changeUserPassword(currentPassword, newPassword);
       setPasswordSuccess(
         isPasswordAlreadySet
-          ? "Password changed successfully."
-          : "Password created successfully. You can now log in directly."
+          ? "Password updated."
+          : "Password set."
       );
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
+      setIsPasswordFormOpen(false);
       if (onProfileUpdated) onProfileUpdated();
     } catch (err) {
-      setPasswordError(err.message || "Failed to update password");
+      setPasswordError(err.message || "Could not update password.");
     } finally {
       setPasswordLoading(false);
     }
   };
 
+  const usernameChanged = usernameInput.trim() !== (currentUser?.username || "");
+  const displayInitial = (currentUser?.username?.[0] || "U").toUpperCase();
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fadeIn">
-      <div className="w-full max-w-md rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] border bg-[#181a20] border-[#2b2f3a]">
-        <div className="px-6 py-4 border-b flex items-center justify-between border-[#2b2f3a]">
-          <h2 className="text-base font-semibold text-white">
-            {isGuest ? "Guest Session" : "Profile & Settings"}
-          </h2>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/20 dark:bg-black/75 backdrop-blur-sm animate-fadeIn">
+      <div className="w-full max-w-[460px] rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[90dvh] border bg-white border-zinc-200 text-zinc-900 dark:bg-zinc-950 dark:border-zinc-800 dark:text-zinc-100">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between shrink-0">
+          <div>
+            <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-zinc-900 dark:text-zinc-100">
+              {isGuest ? "Guest Session" : "Account Settings"}
+            </h2>
+          </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full transition-colors text-gray-400 hover:text-white hover:bg-[#252833]"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-900 dark:hover:text-zinc-200 transition-colors"
+            aria-label="Close settings"
           >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
+            <X className="w-4 h-4 pointer-events-none" />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto space-y-6">
-          {isGuest ? (
-            <div className="flex flex-col items-center text-center py-2 space-y-4">
-              <div className="w-20 h-20 rounded-full bg-blue-600/20 border-2 border-blue-500/30 flex items-center justify-center">
-                <span className="text-2xl font-bold text-blue-400">G</span>
+        {isGuest ? (
+          <div className="p-6 space-y-5">
+            <div className="flex items-center gap-3.5">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-zinc-100 text-base font-semibold text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
+                G
               </div>
-
-              <div>
-                <h3 className="text-base font-bold text-white">Temporary Guest Session</h3>
-                <p className="text-xs text-gray-400 mt-1 max-w-xs leading-relaxed">
-                  You are currently using ChatBot as a guest. Log in or create an account to save your chat history permanently.
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Temporary Guest Session
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                  Create an account or sign in to keep your chat history across devices.
                 </p>
               </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {onOpenGuestUpgrade && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenGuestUpgrade();
+                  }}
+                  className="w-full h-9 px-4 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-xs font-medium transition-colors"
+                >
+                  Save Account with Email
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={() => {
                   onClose();
-                  if (onOpenLogin) onOpenLogin();
+                  if (onOpenLogin) onOpenLogin("welcome");
                 }}
-                className="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-600 text-white rounded-xl text-xs font-semibold shadow-md shadow-blue-600/25 transition-all flex items-center justify-center gap-2"
+                className="w-full h-9 px-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-medium transition-colors"
               >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
-                  <polyline points="10 17 15 12 10 7" />
-                  <line x1="15" y1="12" x2="3" y2="12" />
-                </svg>
-                <span>Log In / Sign Up</span>
+                Log in or Sign up
+              </button>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  if (onOpenLogoutConfirm) onOpenLogoutConfirm();
+                }}
+                className="text-xs font-medium text-zinc-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400 transition-colors"
+              >
+                End guest session
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="overflow-y-auto divide-y divide-zinc-200/80 dark:divide-zinc-800/80">
+              {/* Profile Overview Row */}
+              <div className="px-5 py-4 space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="relative group shrink-0">
+                      <div className="w-12 h-12 rounded-full border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 overflow-hidden flex items-center justify-center">
+                        {profilePicPreview ? (
+                          <img
+                            src={profilePicPreview}
+                            alt={currentUser?.username || "Profile"}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span className="text-base font-semibold text-zinc-700 dark:text-zinc-200">
+                            {displayInitial}
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={isUploadingPhoto}
+                        aria-label="Change profile photo"
+                        className="absolute inset-0 bg-black/55 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-white"
+                      >
+                        <Camera className="w-3.5 h-3.5 pointer-events-none" />
+                      </button>
+
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handlePhotoSelect}
+                        className="hidden"
+                      />
+                    </div>
+
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                        {currentUser?.username || "User"}
+                      </p>
+                      {currentUser?.email && (
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                          {currentUser.email}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={isUploadingPhoto}
+                      className="h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 transition-colors disabled:opacity-50"
+                    >
+                      {isUploadingPhoto ? "Saving..." : profilePicPreview ? "Change" : "Upload"}
+                    </button>
+                    {profilePicPreview && (
+                      <button
+                        type="button"
+                        onClick={handleRemovePhoto}
+                        disabled={isUploadingPhoto}
+                        className="h-8 px-2 rounded-lg text-xs font-medium text-zinc-500 hover:text-red-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-red-400 dark:hover:bg-zinc-900 transition-colors disabled:opacity-50"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {photoError && <p className="text-xs text-red-600 dark:text-red-400">{photoError}</p>}
+                {photoSuccess && <p className="text-xs text-emerald-600 dark:text-emerald-400">{photoSuccess}</p>}
+              </div>
+
+              {/* Username Row */}
+              <form onSubmit={handleSaveUsername} className="px-5 py-4 space-y-1.5">
+                <label
+                  htmlFor="profile-username-input"
+                  className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                >
+                  Username
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="profile-username-input"
+                    type="text"
+                    value={usernameInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setUsernameInput(val);
+                      setUsernameExists(false);
+                      setCheckingUsername(
+                        val.trim().length >= 2 && val.trim() !== (currentUser?.username || "")
+                      );
+                      setUsernameError("");
+                      setUsernameSuccess("");
+                    }}
+                    minLength={2}
+                    maxLength={40}
+                    required
+                    className={`flex-1 h-9 px-3 rounded-lg border text-sm bg-zinc-50 text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-2 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder-zinc-500 ${
+                      usernameExists
+                        ? "border-red-500 focus:border-red-500 focus:ring-red-500/15"
+                        : "border-zinc-200 focus:border-zinc-400 focus:ring-zinc-900/5 dark:border-zinc-800 dark:focus:border-zinc-600 dark:focus:ring-white/10"
+                    }`}
+                  />
+                  {usernameChanged && (
+                    <button
+                      type="submit"
+                      disabled={usernameLoading || usernameExists || checkingUsername}
+                      className="h-9 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-xs font-medium transition-colors disabled:opacity-45 shrink-0"
+                    >
+                      {usernameLoading ? "Saving..." : "Save"}
+                    </button>
+                  )}
+                </div>
+
+                {usernameChanged && usernameInput.trim().length >= 2 && (
+                  <p className={`text-[11px] ${usernameExists ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                    {checkingUsername
+                      ? "Checking availability..."
+                      : usernameExists
+                      ? "This username is already taken."
+                      : "Username is available."}
+                  </p>
+                )}
+                {usernameError && <p className="text-xs text-red-600 dark:text-red-400">{usernameError}</p>}
+                {usernameSuccess && <p className="text-xs text-emerald-600 dark:text-emerald-400">{usernameSuccess}</p>}
+              </form>
+
+              {/* Password Section */}
+              <div className="px-5 py-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                      Password
+                    </p>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      {isPasswordAlreadySet
+                        ? "Update your account password"
+                        : "Set a password to sign in with email"}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPasswordFormOpen((prev) => !prev);
+                      setPasswordError("");
+                    }}
+                    className="h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 transition-colors shrink-0"
+                  >
+                    {isPasswordFormOpen
+                      ? "Cancel"
+                      : isPasswordAlreadySet
+                      ? "Change"
+                      : "Create"}
+                  </button>
+                </div>
+
+                {passwordSuccess && !isPasswordFormOpen && (
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-2">
+                    {passwordSuccess}
+                  </p>
+                )}
+
+                {isPasswordFormOpen && (
+                  <form onSubmit={handlePasswordSubmit} className="pt-3.5 space-y-3">
+                    {passwordError && (
+                      <div className="text-xs text-red-700 dark:text-red-300 px-3 py-2 rounded-lg bg-red-50/80 dark:bg-red-950/35 border border-red-200 dark:border-red-900/50">
+                        {passwordError}
+                      </div>
+                    )}
+
+                    {isPasswordAlreadySet && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                            Current password
+                          </label>
+                          {onOpenForgotPassword && currentUser?.email && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onOpenForgotPassword(currentUser.email);
+                              }}
+                              className="text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2"
+                            >
+                              Forgot password?
+                            </button>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <input
+                            type={showCurrentPassword ? "text" : "password"}
+                            value={currentPassword}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                            required
+                            autoComplete="current-password"
+                            placeholder="Enter current password"
+                            className="w-full h-9 px-3 pr-9 rounded-lg border text-sm bg-zinc-50 border-zinc-200 text-zinc-900 placeholder-zinc-400 focus:outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/5 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-100 dark:placeholder-zinc-500 dark:focus:border-zinc-600 dark:focus:ring-white/10"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-200"
+                            aria-label="Toggle current password visibility"
+                          >
+                            {showCurrentPassword ? <Eye className="w-4 h-4 pointer-events-none" /> : <EyeOff className="w-4 h-4 pointer-events-none" />}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                          {isPasswordAlreadySet ? "New password" : "Password"}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showNewPassword ? "text" : "password"}
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            required
+                            autoComplete="new-password"
+                            placeholder="Min. 6 characters"
+                            className="w-full h-9 px-3 pr-9 rounded-lg border text-sm bg-zinc-50 border-zinc-200 text-zinc-900 placeholder-zinc-400 focus:outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/5 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-100 dark:placeholder-zinc-500 dark:focus:border-zinc-600 dark:focus:ring-white/10"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowNewPassword(!showNewPassword)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-200"
+                            aria-label="Toggle new password visibility"
+                          >
+                            {showNewPassword ? <Eye className="w-4 h-4 pointer-events-none" /> : <EyeOff className="w-4 h-4 pointer-events-none" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                          Confirm password
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showConfirmPassword ? "text" : "password"}
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            required
+                            autoComplete="new-password"
+                            placeholder="Repeat password"
+                            className={`w-full h-9 px-3 pr-9 rounded-lg border text-sm bg-zinc-50 text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-2 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder-zinc-500 ${
+                              confirmPassword && newPassword !== confirmPassword
+                                ? "border-red-500 focus:border-red-500 focus:ring-red-500/15"
+                                : "border-zinc-200 focus:border-zinc-400 focus:ring-zinc-900/5 dark:border-zinc-800 dark:focus:border-zinc-600 dark:focus:ring-white/10"
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-200"
+                            aria-label="Toggle confirm password visibility"
+                          >
+                            {showConfirmPassword ? <Eye className="w-4 h-4 pointer-events-none" /> : <EyeOff className="w-4 h-4 pointer-events-none" />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <PasswordStrengthIndicator password={newPassword} />
+
+                    {confirmPassword && newPassword !== confirmPassword && (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">
+                        Passwords do not match.
+                      </p>
+                    )}
+
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="submit"
+                        disabled={passwordLoading || Boolean(confirmPassword && newPassword !== confirmPassword)}
+                        className="h-9 px-4 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-xs font-medium transition-colors disabled:opacity-45"
+                      >
+                        {passwordLoading
+                          ? "Saving..."
+                          : isPasswordAlreadySet
+                          ? "Update password"
+                          : "Save password"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </div>
+
+            {/* Footer Actions */}
+            <div className="px-5 py-3.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 flex items-center justify-between gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  if (onOpenDeleteConfirm) onOpenDeleteConfirm();
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5 pointer-events-none" />
+                <span>Delete account</span>
               </button>
 
               <button
@@ -175,221 +608,14 @@ const ProfileModal = ({
                   onClose();
                   if (onOpenLogoutConfirm) onOpenLogoutConfirm();
                 }}
-                className="text-xs text-gray-400 hover:text-red-400 transition-colors pt-2"
+                className="inline-flex h-8 items-center gap-1.5 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 transition-colors"
               >
-                End Guest Session
+                <LogOut className="w-3.5 h-3.5 pointer-events-none" />
+                <span>Log out</span>
               </button>
             </div>
-          ) : (
-            <>
-              {/* Profile Avatar */}
-              <div className="flex flex-col items-center text-center">
-                <div className="relative group">
-                  <div className="w-20 h-20 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-500 p-0.5 shadow-lg overflow-hidden flex items-center justify-center">
-                    {profilePicPreview ? (
-                      <img src={profilePicPreview} alt="Profile" className="w-full h-full object-cover rounded-full" />
-                    ) : (
-                      <span className="text-2xl font-bold text-white">
-                        {(currentUser?.username?.[0] || "U").toUpperCase()}
-                      </span>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={isUploadingPhoto}
-                    className="absolute inset-0 bg-black/60 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-xs text-white font-medium"
-                  >
-                    {isUploadingPhoto ? "Saving..." : "Change"}
-                  </button>
-
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handlePhotoSelect}
-                    className="hidden"
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={isUploadingPhoto}
-                  className="mt-3 text-xs text-blue-500 hover:underline transition-colors font-medium"
-                >
-                  Upload New Picture
-                </button>
-
-                {photoError && <p className="text-xs text-red-400 mt-1">{photoError}</p>}
-                {photoSuccess && <p className="text-xs text-green-400 mt-1">{photoSuccess}</p>}
-              </div>
-
-              {/* Username Field */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-gray-400">Username</label>
-                <input
-                  type="text"
-                  value={currentUser?.username || ""}
-                  disabled
-                  className="w-full px-3.5 py-2.5 rounded-xl border text-sm cursor-not-allowed select-none bg-[#111317] border-[#2b2f3a] text-gray-400"
-                />
-              </div>
-
-              {/* Password Section (Collapsed by default, opens on user click) */}
-              <div className="border rounded-2xl overflow-hidden border-[#2b2f3a] bg-[#121317]">
-                <button
-                  type="button"
-                  onClick={() => setIsPasswordFormOpen(!isPasswordFormOpen)}
-                  className="w-full px-4 py-3 flex items-center justify-between text-left text-sm font-medium transition-colors text-gray-200 hover:bg-[#1a1c22]"
-                >
-                  <div>
-                    <span className="font-semibold text-white">
-                      {isPasswordAlreadySet ? "Change Password" : "Create Password (First Time)"}
-                    </span>
-                    {!isPasswordAlreadySet && (
-                      <p className="text-[11px] text-blue-400 mt-0.5">
-                        Set a password to sign in directly without Google
-                      </p>
-                    )}
-                  </div>
-                  <svg
-                    className={`w-4 h-4 text-gray-400 transition-transform ${isPasswordFormOpen ? "rotate-180" : ""}`}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                  >
-                    <polyline points="6 9 12 15 18 9" />
-                  </svg>
-                </button>
-
-                {isPasswordFormOpen && (
-                  <form onSubmit={handlePasswordSubmit} className="p-4 border-t space-y-3 border-[#2b2f3a]">
-                    {passwordError && (
-                      <div className="text-xs text-red-400 p-2.5 rounded-lg bg-red-950/40 border border-red-800/40">
-                        {passwordError}
-                      </div>
-                    )}
-                    {passwordSuccess && (
-                      <div className="text-xs text-green-400 p-2.5 rounded-lg bg-green-950/40 border border-green-800/40">
-                        {passwordSuccess}
-                      </div>
-                    )}
-
-                    {isPasswordAlreadySet && (
-                      <div className="space-y-1">
-                        <label className="text-xs text-gray-400">Current Password</label>
-                        <div className="relative">
-                          <input
-                            type={showCurrentPassword ? "text" : "password"}
-                            value={currentPassword}
-                            onChange={(e) => setCurrentPassword(e.target.value)}
-                            required
-                            placeholder="Enter current password"
-                            className="w-full px-3 py-2 pr-9 rounded-lg border text-sm focus:outline-none focus:border-blue-500 bg-[#181a20] border-[#2b2f3a] text-white"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowCurrentPassword(!showCurrentPassword)}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-200"
-                          >
-                            <EyeIcon isOpen={showCurrentPassword} />
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="space-y-1">
-                      <label className="text-xs text-gray-400">
-                        {isPasswordAlreadySet ? "New Password" : "Set New Password"}
-                      </label>
-                      <div className="relative">
-                        <input
-                          type={showNewPassword ? "text" : "password"}
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          required
-                          placeholder="At least 6 characters"
-                          className="w-full px-3 py-2 pr-9 rounded-lg border text-sm focus:outline-none focus:border-blue-500 bg-[#181a20] border-[#2b2f3a] text-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowNewPassword(!showNewPassword)}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-200"
-                        >
-                          <EyeIcon isOpen={showNewPassword} />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-xs text-gray-400">Confirm Password</label>
-                      <div className="relative">
-                        <input
-                          type={showConfirmPassword ? "text" : "password"}
-                          value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
-                          required
-                          placeholder="Confirm new password"
-                          className="w-full px-3 py-2 pr-9 rounded-lg border text-sm focus:outline-none focus:border-blue-500 bg-[#181a20] border-[#2b2f3a] text-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-200"
-                        >
-                          <EyeIcon isOpen={showConfirmPassword} />
-                        </button>
-                      </div>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={passwordLoading}
-                      className="w-full mt-2 py-2 px-3 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
-                    >
-                      {passwordLoading
-                        ? "Saving..."
-                        : isPasswordAlreadySet
-                        ? "Update Password"
-                        : "Save New Password"}
-                    </button>
-                  </form>
-                )}
-              </div>
-
-              {/* Account Actions */}
-              <div className="pt-4 border-t space-y-2.5 border-[#2b2f3a]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    if (onOpenLogoutConfirm) onOpenLogoutConfirm();
-                  }}
-                  className="w-full py-2.5 px-4 rounded-xl border text-xs font-semibold transition-colors flex items-center justify-center gap-2 border-[#333640] text-gray-300 hover:bg-[#23252c] hover:text-white"
-                >
-                  <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9" />
-                  </svg>
-                  Log Out
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    if (onOpenDeleteConfirm) onOpenDeleteConfirm();
-                  }}
-                  className="w-full py-2.5 px-4 rounded-xl border border-red-500/30 text-red-500 hover:bg-red-500/10 text-xs font-semibold transition-colors text-center"
-                >
-                  Delete Account
-                </button>
-              </div>
-            </>
-          )}
-        </div>
+          </>
+        )}
       </div>
     </div>
   );

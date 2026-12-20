@@ -110,7 +110,9 @@ const useChatSessions = (currentUser) => {
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
       try {
         localStorage.removeItem(`chat_session_${sessionId}_msgs`);
-      } catch {}
+      } catch {
+        // Ignore storage removal errors
+      }
 
       if (activeSessionId === sessionId) {
         setSessions((prev) => {
@@ -212,7 +214,9 @@ const useChatSessions = (currentUser) => {
         let errJson = null;
         try {
           errJson = await response.json();
-        } catch {}
+        } catch {
+          // Ignore non-JSON error body
+        }
 
         const isGuestLimit = errJson?.isGuest ?? (currentUser?.isGuest || !currentUser);
         const warningText =

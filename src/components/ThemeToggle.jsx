@@ -3,7 +3,7 @@ import { Sun, Moon } from "lucide-react";
 
 /**
  * Sun & Moon theme toggle component.
- * Switches between Dark and Light modes with both Sun and Moon rendered in white.
+ * Renders light styling in Light mode and dark styling in Dark mode.
  */
 export default function ThemeToggle() {
   const [isDark, setIsDark] = useState(() => {
@@ -64,21 +64,19 @@ export default function ThemeToggle() {
     <button
       type="button"
       onClick={toggleTheme}
-      className="p-2 rounded-xl border transition-all duration-200 flex items-center justify-center bg-[#1e2029] hover:bg-[#282a36] border-slate-700/60 shadow-xs active:scale-95 cursor-pointer"
+      className="flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 shadow-xs transition-transform hover:bg-zinc-100 active:scale-95 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
       title={isDark ? "Switch to Light mode" : "Switch to Dark mode"}
       aria-label="Toggle Dark and Light Mode"
     >
       {isDark ? (
-        // Sun icon rendered in white
         <Sun
-          size={18}
-          className="text-white hover:rotate-45 transition-transform duration-300"
+          size={17}
+          className="pointer-events-none text-zinc-100 transition-transform duration-200 hover:rotate-45"
         />
       ) : (
-        // Moon icon rendered in white
         <Moon
-          size={18}
-          className="text-white hover:-rotate-12 transition-transform duration-300"
+          size={17}
+          className="pointer-events-none text-zinc-700 transition-transform duration-200 hover:-rotate-12"
         />
       )}
     </button>

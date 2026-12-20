@@ -34,7 +34,13 @@ export const OAUTH2_GOOGLE_URL = `${BASE_URL}/oauth2/authorization/google`;
 export const getDeviceId = () => {
   let deviceId = localStorage.getItem('chat_device_id');
   if (!deviceId) {
-    deviceId = 'dev_' + Math.random().toString(36).substring(2, 11) + Date.now().toString(36);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      const bytes = new Uint8Array(12);
+      window.crypto.getRandomValues(bytes);
+      deviceId = 'dev_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    } else {
+      deviceId = 'dev_' + Date.now().toString(36);
+    }
     localStorage.setItem('chat_device_id', deviceId);
   }
   return deviceId;
@@ -58,6 +64,21 @@ export const setToken = (token) => {
 export const clearGuestCache = () => {
   localStorage.removeItem('guest_token');
   localStorage.removeItem('guest_username');
+};
+
+export const clearSessionHistoryCache = () => {
+  try {
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && (key.startsWith('chat_history_session_') || key.startsWith('chat_session_'))) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => localStorage.removeItem(key));
+  } catch {
+    // Ignore storage cleanup errors
+  }
 };
 
 export const getHeaders = (isFormData = false) => {
@@ -119,6 +140,7 @@ export const login = async (emailOrUsername, password) => {
   const data = await handleResponse(response);
   if (data.token) {
     clearGuestCache();
+    clearSessionHistoryCache();
     setToken(data.token);
   }
   return data;
@@ -145,6 +167,7 @@ export const guestLogin = async (forceNew = false) => {
   });
   const data = await handleResponse(response);
   if (data.token) {
+    clearSessionHistoryCache();
     setToken(data.token);
     localStorage.setItem('guest_token', data.token);
     localStorage.setItem('guest_username', data.username);
@@ -162,6 +185,7 @@ export const register = async (username, email, password) => {
   const data = await handleResponse(response);
   if (data.token) {
     clearGuestCache();
+    clearSessionHistoryCache();
     setToken(data.token);
   }
   return data;
@@ -196,6 +220,199 @@ export const registerWithOtp = async (userData) => {
   const data = await handleResponse(response);
   if (data.token) {
     clearGuestCache();
+    clearSessionHistoryCache();
+    setToken(data.token);
+  }
+  return data;
+};
+
+export const sendLoginOtp = async (emailOrUsername) => {
+  const response = await fetch(`${API_BASE_URL}/auth/login-otp/send`, {
+    method: 'POST',
+    headers: getHeaders(),
+    body: JSON.stringify({ email: emailOrUsername }),
+  });
+  return await handleResponse(response);
+};
+
+export const verifyLoginOtp = async (emailOrUsername, otp) => {
+  const response = await fetch(`${API_BASE_URL}/auth/login-otp/verify`, {
+    method: 'POST',
+    headers: getHeaders(),
+    body: JSON.stringify({ email: emailOrUsername, otp }),
+  });
+  const data = await handleResponse(response);
+  if (data.token) {
+    clearGuestCache();
+    clearSessionHistoryCache();
+    setToken(data.token);
+  }
+  return data;
+};
+
+export const getOAuth2Status = async () => {
+  const response = await fetch(`${API_BASE_URL}/auth/oauth2/status`, {
+    method: 'GET',
+    headers: getHeaders(),
+  });
+  return await handleResponse(response);
+};
+
+const OAUTH_NONCE_KEY = 'chatbot_oauth_nonce';
+const OAUTH_CHALLENGE_KEY = 'chatbot_oauth_challenge';
+export const OAUTH_CHANNEL_NAME = 'chatbot_oauth2_channel';
+
+const toBase64Url = (bytes) => {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+
+export const prepareOAuthClientBinding = async (forceRefresh = false) => {
+  if (typeof window === 'undefined' || !window.crypto?.getRandomValues || !window.crypto?.subtle) {
+    return '';
+  }
+  try {
+    if (!forceRefresh) {
+      const existingNonce =
+        sessionStorage.getItem(OAUTH_NONCE_KEY) || localStorage.getItem(OAUTH_NONCE_KEY);
+      const existingChallenge =
+        sessionStorage.getItem(OAUTH_CHALLENGE_KEY) || localStorage.getItem(OAUTH_CHALLENGE_KEY);
+      if (existingNonce && existingChallenge) {
+        return existingChallenge;
+      }
+    }
+
+    const randomBytes = new Uint8Array(32);
+    window.crypto.getRandomValues(randomBytes);
+    const nonce = toBase64Url(randomBytes);
+    const digestBuffer = await window.crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(nonce)
+    );
+    const challenge = toBase64Url(new Uint8Array(digestBuffer));
+    try {
+      localStorage.setItem(OAUTH_NONCE_KEY, nonce);
+      localStorage.setItem(OAUTH_CHALLENGE_KEY, challenge);
+    } catch {
+      // Ignore storage quota errors
+    }
+    try {
+      sessionStorage.setItem(OAUTH_NONCE_KEY, nonce);
+      sessionStorage.setItem(OAUTH_CHALLENGE_KEY, challenge);
+    } catch {
+      // Ignore sessionStorage errors
+    }
+    return challenge;
+  } catch {
+    return '';
+  }
+};
+
+export const getOAuthGoogleStartUrl = () => {
+  let challenge = '';
+  try {
+    challenge =
+      sessionStorage.getItem(OAUTH_CHALLENGE_KEY) ||
+      localStorage.getItem(OAUTH_CHALLENGE_KEY) ||
+      '';
+  } catch {
+    challenge = '';
+  }
+  const params = new URLSearchParams();
+  if (challenge) {
+    params.set('cb', challenge);
+  }
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    params.set('fe', window.location.origin);
+  }
+  const query = params.toString();
+  return query ? `${OAUTH2_GOOGLE_URL}?${query}` : OAUTH2_GOOGLE_URL;
+};
+
+export const notifyOAuthPopupResult = (payload) => {
+  const message = {
+    type: 'chatbot_oauth2_result',
+    token: payload?.token || null,
+    username: payload?.username || null,
+    isNewOAuth: Boolean(payload?.isNewOAuth),
+    error: payload?.error || null,
+  };
+
+  let delivered = false;
+  if (typeof window !== 'undefined' && window.opener && window.opener !== window) {
+    try {
+      window.opener.postMessage(message, window.location.origin);
+      delivered = true;
+    } catch {
+      // Ignore cross-origin opener postMessage failures
+    }
+  }
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const channel = new BroadcastChannel(OAUTH_CHANNEL_NAME);
+      channel.postMessage(message);
+      channel.close();
+      delivered = true;
+    } catch {
+      // Ignore BroadcastChannel failures
+    }
+  }
+  return delivered;
+};
+
+export const consumeStoredOAuthNonce = () => {
+  let nonce = '';
+  try {
+    nonce =
+      sessionStorage.getItem(OAUTH_NONCE_KEY) ||
+      localStorage.getItem(OAUTH_NONCE_KEY) ||
+      '';
+  } catch {
+    nonce = '';
+  }
+  try {
+    sessionStorage.removeItem(OAUTH_NONCE_KEY);
+    sessionStorage.removeItem(OAUTH_CHALLENGE_KEY);
+  } catch {
+    // Ignore storage cleanup errors
+  }
+  try {
+    localStorage.removeItem(OAUTH_NONCE_KEY);
+    localStorage.removeItem(OAUTH_CHALLENGE_KEY);
+  } catch {
+    // Ignore storage cleanup errors
+  }
+  return nonce;
+};
+
+export const exchangeOAuth2Handoff = async (handoffId, clientNonce = '') => {
+  const response = await fetch(`${API_BASE_URL}/auth/oauth2/exchange`, {
+    method: 'POST',
+    headers: getHeaders(),
+    body: JSON.stringify({ handoffId, clientNonce }),
+  });
+  const data = await handleResponse(response);
+  if (data?.status === 'AUTHENTICATED' && data?.token) {
+    clearGuestCache();
+    clearSessionHistoryCache();
+    setToken(data.token);
+  }
+  return data;
+};
+
+export const confirmOAuth2Handoff = async (handoffId, confirmToken) => {
+  const response = await fetch(`${API_BASE_URL}/auth/oauth2/confirm`, {
+    method: 'POST',
+    headers: getHeaders(),
+    body: JSON.stringify({ handoffId, confirmToken }),
+  });
+  const data = await handleResponse(response);
+  if (data?.token) {
+    clearGuestCache();
+    clearSessionHistoryCache();
     setToken(data.token);
   }
   return data;
@@ -263,7 +480,12 @@ export const updateUserProfile = async (profileData) => {
     headers: getHeaders(),
     body: JSON.stringify(profileData),
   });
-  return await handleResponse(response);
+  const data = await handleResponse(response);
+  if (data?.token) {
+    clearGuestCache();
+    setToken(data.token);
+  }
+  return data;
 };
 export const updateProfile = updateUserProfile;
 
@@ -290,7 +512,11 @@ export const changePassword = async (oldPassword, newPassword) => {
     headers: getHeaders(),
     body: JSON.stringify({ oldPassword, newPassword }),
   });
-  return await handleResponse(response);
+  const data = await handleResponse(response);
+  if (data?.token) {
+    setToken(data.token);
+  }
+  return data;
 };
 export const changeUserPassword = changePassword;
 export const updatePassword = changePassword;
@@ -305,6 +531,7 @@ export const deleteAccount = async (password) => {
   const result = await handleResponse(response);
   setToken(null);
   clearGuestCache();
+  clearSessionHistoryCache();
   return result;
 };
 export const deleteUserAccount = deleteAccount;
@@ -313,6 +540,7 @@ export const deleteUser = deleteAccount;
 export const logout = () => {
   setToken(null);
   clearGuestCache();
+  clearSessionHistoryCache();
 };
 export const logoutUser = logout;
 export const signOut = logout;
@@ -371,6 +599,22 @@ export const deleteSession = async (sessionId) => {
 export const deleteChatSession = deleteSession;
 export const removeSession = deleteSession;
 
+export const transcribeAudio = async (audioBlob, filename = 'voice.webm', language = 'auto') => {
+  const formData = new FormData();
+  formData.append('file', audioBlob, filename);
+  if (language) {
+    formData.append('language', language);
+  }
+
+  const response = await fetch(`${API_BASE_URL}/chat/transcribe`, {
+    method: 'POST',
+    headers: getHeaders(true),
+    body: formData,
+  });
+
+  return await handleResponse(response);
+};
+
 export const streamMessage = async ({
   sessionId,
   message,
@@ -420,7 +664,9 @@ export const streamMessage = async ({
       let errJson = null;
       try {
         errJson = JSON.parse(rawLimitText);
-      } catch {}
+      } catch {
+        // Fall back to default rate-limit notice when body is not JSON
+      }
       const limitMsg = errJson?.message || 'Daily quota exceeded. Please sign in or try again after 24 hours.';
       if (onChunk) onChunk(limitMsg, true, errJson?.isGuest);
       if (onFinish) onFinish();
@@ -428,8 +674,17 @@ export const streamMessage = async ({
     }
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(errorText || `Streaming failed with status ${response.status}`);
+      const rawErr = await response.text();
+      let cleanErr = `Streaming failed with status ${response.status}`;
+      if (rawErr) {
+        try {
+          const parsed = JSON.parse(rawErr);
+          cleanErr = parsed?.message || parsed?.error || cleanErr;
+        } catch {
+          cleanErr = rawErr.trim().startsWith('<') ? cleanErr : rawErr;
+        }
+      }
+      throw new Error(cleanErr);
     }
 
     const reader = response.body.getReader();
@@ -504,7 +759,7 @@ export const streamChatMessage = streamMessage;
 export const streamChat = streamMessage;
 export const sendChatMessage = streamMessage;
 
-const ChatApi = {
+const chatApi = {
   API_BASE_URL,
   BASE_URL,
   OAUTH2_GOOGLE_URL,
@@ -513,6 +768,7 @@ const ChatApi = {
   getAuthToken,
   setToken,
   clearGuestCache,
+  clearSessionHistoryCache,
   getHeaders,
   login,
   loginUser,
@@ -525,6 +781,16 @@ const ChatApi = {
   sendOtp,
   verifyOtpCode,
   registerWithOtp,
+  sendLoginOtp,
+  verifyLoginOtp,
+  getOAuth2Status,
+  OAUTH_CHANNEL_NAME,
+  prepareOAuthClientBinding,
+  getOAuthGoogleStartUrl,
+  notifyOAuthPopupResult,
+  consumeStoredOAuthNonce,
+  exchangeOAuth2Handoff,
+  confirmOAuth2Handoff,
   checkEmailExists,
   checkUsernameExists,
   sendForgotPasswordOtp,
@@ -575,6 +841,7 @@ const ChatApi = {
   streamChatMessage,
   streamChat,
   sendChatMessage,
+  transcribeAudio,
 };
 
-export default ChatApi;
+export default chatApi;

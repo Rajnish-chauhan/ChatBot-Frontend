@@ -10,6 +10,7 @@ import ProfileModal from './components/ProfileModal';
 import OAuthPasswordSetupModal from './components/OAuthPasswordSetupModal';
 import DeleteConfirmModal from './components/DeleteConfirmModal';
 import LogoutConfirmModal from './components/LogoutConfirmModal';
+import GuestUpgradeModal from './components/GuestUpgradeModal';
 import {
   getChatSessions,
   createSession,
@@ -21,8 +22,124 @@ import {
   getToken,
   setToken,
   clearGuestCache,
+  clearSessionHistoryCache,
   logout,
+  consumeStoredOAuthNonce,
+  exchangeOAuth2Handoff,
+  notifyOAuthPopupResult,
+  OAUTH_CHANNEL_NAME,
 } from './api/ChatApi';
+
+// Resolve OAuth2 URL callback parameters at most once per page load so React StrictMode double-mounts never drop tokens or errors
+let initialOAuthResolutionPromise = null;
+const resolveInitialOAuthCallback = () => {
+  if (initialOAuthResolutionPromise) {
+    return initialOAuthResolutionPromise;
+  }
+
+  initialOAuthResolutionPromise = (async () => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlToken = urlParams.get('token');
+    const urlUsername = urlParams.get('username');
+    const urlError = urlParams.get('error');
+    const urlOAuthHandoff = urlParams.get('oauth_handoff');
+    const isNewOAuth = urlParams.get('new_oauth') === 'true';
+
+    const hasOAuthParams = Boolean(urlToken || urlError || urlOAuthHandoff);
+    if (hasOAuthParams) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    const isPopup = Boolean(window.opener && window.opener !== window);
+
+    if (urlOAuthHandoff) {
+      const clientNonce = consumeStoredOAuthNonce();
+      try {
+        const exchangeRes = await exchangeOAuth2Handoff(urlOAuthHandoff, clientNonce);
+        if (exchangeRes?.status === 'AUTHENTICATED' && exchangeRes?.token) {
+          if (isPopup) {
+            notifyOAuthPopupResult({
+              token: exchangeRes.token,
+              username: exchangeRes.username || null,
+              isNewOAuth: Boolean(exchangeRes.newOAuth),
+            });
+            window.close();
+            return { kind: 'popup_closed' };
+          }
+          clearGuestCache();
+          clearSessionHistoryCache();
+          setToken(exchangeRes.token);
+          return {
+            kind: 'authenticated',
+            username: exchangeRes.username || null,
+            isNewOAuth: Boolean(exchangeRes.newOAuth),
+          };
+        }
+
+        if (exchangeRes?.status === 'CONFIRMATION_REQUIRED' && exchangeRes?.confirmToken) {
+          return {
+            kind: 'confirm',
+            pendingConfirm: {
+              handoffId: urlOAuthHandoff,
+              confirmToken: exchangeRes.confirmToken,
+              email: exchangeRes.email || '',
+              username: exchangeRes.username || '',
+            },
+          };
+        }
+
+        const fallbackErr = exchangeRes?.error || 'Google sign-in could not be completed. Please try again.';
+        if (isPopup) {
+          notifyOAuthPopupResult({ error: fallbackErr });
+          window.close();
+          return { kind: 'popup_closed' };
+        }
+        return { kind: 'error', error: fallbackErr };
+      } catch (err) {
+        const errMsg = err?.message || 'Google sign-in failed. Please try again.';
+        if (isPopup) {
+          notifyOAuthPopupResult({ error: errMsg });
+          window.close();
+          return { kind: 'popup_closed' };
+        }
+        return { kind: 'error', error: errMsg };
+      }
+    }
+
+    if (urlError) {
+      if (isPopup) {
+        notifyOAuthPopupResult({ error: urlError });
+        window.close();
+        return { kind: 'popup_closed' };
+      }
+      return { kind: 'error', error: urlError };
+    }
+
+    if (urlToken) {
+      if (isPopup) {
+        notifyOAuthPopupResult({
+          token: urlToken,
+          username: urlUsername || null,
+          isNewOAuth,
+        });
+        window.close();
+        return { kind: 'popup_closed' };
+      }
+      clearGuestCache();
+      clearSessionHistoryCache();
+      setToken(urlToken);
+      return {
+        kind: 'authenticated',
+        username: urlUsername || null,
+        isNewOAuth,
+      };
+    }
+
+    return { kind: 'none' };
+  })();
+
+  return initialOAuthResolutionPromise;
+};
 
 // Local cache helpers so switching between sessions feels instant while syncing with PostgreSQL
 const getCachedMessages = (sessionId) => {
@@ -39,25 +156,45 @@ const setCachedMessages = (sessionId, msgs) => {
   if (!sessionId || !Array.isArray(msgs)) return;
   try {
     localStorage.setItem(`chat_history_session_${sessionId}`, JSON.stringify(msgs));
-  } catch {}
+  } catch {
+    // Ignore storage quota errors
+  }
 };
 
 const removeCachedMessages = (sessionId) => {
   if (!sessionId) return;
   try {
     localStorage.removeItem(`chat_history_session_${sessionId}`);
-  } catch {}
+  } catch {
+    // Ignore storage access errors
+  }
 };
 
 const normalizeServerMessages = (history) => {
   if (!Array.isArray(history)) return [];
-  return history.map((m, idx) => ({
-    id: m.id || `msg_${idx}`,
-    role: m.sender?.toLowerCase() === 'user' ? 'user' : 'assistant',
-    sender: m.sender,
-    text: m.text || m.content || '',
-    content: m.text || m.content || '',
-  }));
+  return history.map((m, idx) => {
+    let rawText = m.text || m.content || '';
+    let attachments = Array.isArray(m.attachments) ? m.attachments : [];
+
+    // Convert legacy "[Attached N File(s)]" suffix into an attachment pill when structured attachments are absent
+    const legacyMatch = rawText.match(/\s*\[Attached\s+(\d+)\s+File\(s\)\]$/i);
+    if (legacyMatch) {
+      rawText = rawText.slice(0, legacyMatch.index).trim();
+      if (attachments.length === 0) {
+        const count = Number(legacyMatch[1]) || 1;
+        attachments = [{ name: `${count} Attached File${count > 1 ? 's' : ''}` }];
+      }
+    }
+
+    return {
+      id: m.id || `msg_${idx}`,
+      role: m.sender?.toLowerCase() === 'user' ? 'user' : 'assistant',
+      sender: m.sender,
+      text: rawText,
+      content: rawText,
+      attachments,
+    };
+  });
 };
 
 const App = () => {
@@ -67,7 +204,11 @@ const App = () => {
   const [user, setUser] = useState(null);
   const [isLoginOpen, setIsLoginOpen] = useState(false);
   const [loginInitialMode, setLoginInitialMode] = useState('welcome');
+  const [loginInitialError, setLoginInitialError] = useState('');
+  const [loginInitialEmail, setLoginInitialEmail] = useState('');
+  const [pendingOAuthConfirm, setPendingOAuthConfirm] = useState(null);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [isGuestUpgradeOpen, setIsGuestUpgradeOpen] = useState(false);
   const [isOAuthPasswordOpen, setIsOAuthPasswordOpen] = useState(false);
   const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
@@ -144,31 +285,43 @@ const App = () => {
 
   // Initialize authentication and load user's saved sessions on page load
   useEffect(() => {
+    let cancelled = false;
+
     const initAuth = async () => {
-      const urlParams = new URLSearchParams(window.location.search);
-      const urlToken = urlParams.get('token');
-      const urlUsername = urlParams.get('username');
-      const isNewOAuth = urlParams.get('new_oauth') === 'true';
+      const oauthOutcome = await resolveInitialOAuthCallback();
+      if (cancelled || oauthOutcome.kind === 'popup_closed') {
+        return;
+      }
 
-      if (urlToken) {
-        clearGuestCache();
-        setToken(urlToken);
-        window.history.replaceState({}, document.title, window.location.pathname);
+      if (oauthOutcome.kind === 'confirm') {
+        setPendingOAuthConfirm(oauthOutcome.pendingConfirm);
+        setLoginInitialMode('oauth_confirm');
+        setIsLoginOpen(true);
+        return;
+      }
 
-        if (urlUsername) {
+      if (oauthOutcome.kind === 'error') {
+        setLoginInitialError(oauthOutcome.error);
+        setLoginInitialMode('welcome');
+        setIsLoginOpen(true);
+        return;
+      }
+
+      const oauthAuthenticated = oauthOutcome.kind === 'authenticated';
+      if (oauthAuthenticated) {
+        if (oauthOutcome.username) {
           setUser({
-            username: urlUsername,
+            username: oauthOutcome.username,
             isGuest: false,
-            isPasswordSet: !isNewOAuth,
+            isPasswordSet: !oauthOutcome.isNewOAuth,
           });
         }
-        if (isNewOAuth) {
+        if (oauthOutcome.isNewOAuth) {
           setIsOAuthPasswordOpen(true);
         }
       }
 
       const token = getToken();
-
       if (!token) {
         setUser(null);
         setLoginInitialMode('welcome');
@@ -178,6 +331,7 @@ const App = () => {
 
       try {
         const profile = await getUserProfile();
+        if (cancelled) return;
         setUser(profile);
         setIsLoginOpen(false);
 
@@ -190,8 +344,9 @@ const App = () => {
 
         await fetchAndHydrateSessions(true);
       } catch (err) {
+        if (cancelled) return;
         console.warn('Profile validation warning:', err);
-        if (!urlToken) {
+        if (!oauthAuthenticated) {
           logout();
           setUser(null);
           setLoginInitialMode('welcome');
@@ -203,6 +358,79 @@ const App = () => {
     };
 
     initAuth();
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchAndHydrateSessions]);
+
+  // Listen for OAuth2 completion results from popup windows or cross-tab BroadcastChannel
+  useEffect(() => {
+    const applyOAuthResult = async (payload) => {
+      if (!payload || payload.type !== 'chatbot_oauth2_result') return;
+
+      if (payload.error) {
+        setPendingOAuthConfirm(null);
+        setLoginInitialError(payload.error);
+        setLoginInitialMode('welcome');
+        setIsLoginOpen(true);
+        return;
+      }
+
+      if (payload.token) {
+        clearGuestCache();
+        clearSessionHistoryCache();
+        setToken(payload.token);
+        setLoginInitialError('');
+        setPendingOAuthConfirm(null);
+        setIsLoginOpen(false);
+
+        try {
+          const profile = await getUserProfile();
+          setUser(profile);
+          const isGuestUser = profile?.isGuest ?? profile?.guest ?? false;
+          const hasPassword = profile?.isPasswordSet ?? profile?.passwordSet ?? false;
+          if (payload.isNewOAuth || (!isGuestUser && !hasPassword)) {
+            setIsOAuthPasswordOpen(true);
+          }
+          await fetchAndHydrateSessions(true);
+        } catch {
+          if (payload.username) {
+            setUser({
+              username: payload.username,
+              isGuest: false,
+              isPasswordSet: !payload.isNewOAuth,
+            });
+          }
+          if (payload.isNewOAuth) {
+            setIsOAuthPasswordOpen(true);
+          }
+        }
+      }
+    };
+
+    const handleWindowMessage = (event) => {
+      if (event.origin !== window.location.origin) return;
+      applyOAuthResult(event.data);
+    };
+
+    window.addEventListener('message', handleWindowMessage);
+
+    let channel = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel(OAUTH_CHANNEL_NAME);
+        channel.onmessage = (event) => applyOAuthResult(event.data);
+      } catch {
+        channel = null;
+      }
+    }
+
+    return () => {
+      window.removeEventListener('message', handleWindowMessage);
+      if (channel) {
+        channel.close();
+      }
+    };
   }, [fetchAndHydrateSessions]);
 
   const handleProfileUpdated = async () => {
@@ -389,6 +617,21 @@ const App = () => {
                     if (lastPrev?.isRateLimitError || lastPrev?.isFileSizeError) {
                       return prev;
                     }
+
+                    // Preserve non-persisted local guard/error reply if server history ends on a user turn
+                    const lastNorm = normalized[normalized.length - 1];
+                    if (lastPrev?.role === 'assistant' && lastPrev.text && lastNorm?.role === 'user') {
+                      const prevUser = prev[prev.length - 2];
+                      const merged = normalized.map((m, i) =>
+                        i === normalized.length - 1 && prevUser?.attachments?.length && !m.attachments?.length
+                          ? { ...m, attachments: prevUser.attachments }
+                          : m
+                      );
+                      const withReply = [...merged, lastPrev];
+                      setCachedMessages(sessionIdForSync, withReply);
+                      return withReply;
+                    }
+
                     setCachedMessages(sessionIdForSync, normalized);
                     return normalized;
                   });
@@ -463,7 +706,7 @@ const App = () => {
       role: 'user',
       text: cleanPrompt,
       content: cleanPrompt,
-      attachments: files.map((f) => ({ name: f.name })),
+      attachments: files.map((f) => ({ name: f.name, type: f.type || '' })),
     };
 
     const assistantPlaceholder = {
@@ -598,7 +841,11 @@ const App = () => {
     setActiveSessionId(null);
     setMessages([]);
     setIsProfileOpen(false);
+    setIsOAuthPasswordOpen(false);
     setIsLogoutConfirmOpen(false);
+    setPendingOAuthConfirm(null);
+    setLoginInitialError('');
+    setLoginInitialEmail('');
     setLoginInitialMode('login');
     setIsLoginOpen(true);
   };
@@ -614,6 +861,10 @@ const App = () => {
     setMessages([]);
     setIsDeleteConfirmOpen(false);
     setIsProfileOpen(false);
+    setIsOAuthPasswordOpen(false);
+    setPendingOAuthConfirm(null);
+    setLoginInitialError('');
+    setLoginInitialEmail('');
     setLoginInitialMode('welcome');
     setIsLoginOpen(true);
   };
@@ -621,7 +872,7 @@ const App = () => {
   const isGuest = Boolean(!user || user.isGuest === true || user.guest === true);
 
   return (
-    <div className="flex h-[100dvh] w-screen overflow-hidden bg-white dark:bg-[#121212] text-gray-900 dark:text-gray-100 transition-colors">
+    <div className="flex h-[100dvh] w-screen overflow-hidden bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
       {isMobile && isSidebarOpen && (
         <div
           onClick={() => setIsSidebarOpen(false)}
@@ -659,13 +910,13 @@ const App = () => {
       </div>
 
       <div className="flex-1 flex flex-col h-full min-w-0 relative">
-        <header className="h-14 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between px-4 z-10 bg-white/80 dark:bg-[#121212]/80 backdrop-blur-sm shrink-0">
+        <header className="h-14 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between px-4 z-10 bg-white/85 dark:bg-zinc-950/85 backdrop-blur-sm shrink-0">
           <div className="flex items-center gap-2.5">
             {(!isSidebarOpen || isMobile) && (
               <button
                 type="button"
                 onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-                className="p-2 rounded-xl border border-slate-200 dark:border-slate-700/60 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 transition"
+                className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 transition-colors"
                 aria-label="Toggle sidebar"
               >
                 {isMobile ? <Menu className="w-5 h-5" /> : <PanelLeft className="w-5 h-5" />}
@@ -676,7 +927,7 @@ const App = () => {
               <div className="flex items-center gap-2 select-none">
                 <Logo size={28} />
                 <div className="flex items-center gap-1.5">
-                  <span className="font-bold text-slate-900 dark:text-white tracking-tight text-sm sm:text-base">
+                  <span className="font-bold text-zinc-900 dark:text-zinc-100 tracking-tight text-sm sm:text-base">
                     Chat<span className="text-blue-500">Bot</span>
                   </span>
                   <span className="px-1.5 py-0.5 text-[10px] font-bold bg-blue-500/10 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400 rounded-md border border-blue-500/20 dark:border-blue-500/30">
@@ -697,7 +948,7 @@ const App = () => {
                   setLoginInitialMode('welcome');
                   setIsLoginOpen(true);
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl transition shadow-xs"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-xs font-medium rounded-lg transition-colors"
               >
                 <LogIn className="w-3.5 h-3.5" />
                 <span>Register</span>
@@ -708,7 +959,7 @@ const App = () => {
               <button
                 type="button"
                 onClick={() => setIsProfileOpen(true)}
-                className="w-8 h-8 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 overflow-hidden text-white flex items-center justify-center font-bold text-xs shadow-xs"
+                className="w-8 h-8 rounded-full border border-zinc-200 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 overflow-hidden text-zinc-700 dark:text-zinc-200 flex items-center justify-center font-semibold text-xs"
                 title="Profile & Settings"
               >
                 {user?.profilePic ? (
@@ -746,16 +997,30 @@ const App = () => {
         </footer>
       </div>
 
-      <Login
-        isOpen={isLoginOpen}
-        initialMode={loginInitialMode}
-        canClose={Boolean(user)}
-        onClose={() => {
-          if (user) setIsLoginOpen(false);
-        }}
-        onSuccess={handleLoginSuccess}
-        onLoginSuccess={handleLoginSuccess}
-      />
+      {isLoginOpen && (
+        <Login
+          key={pendingOAuthConfirm ? `oauth-${pendingOAuthConfirm.handoffId}` : 'auth-modal'}
+          isOpen={isLoginOpen}
+          initialMode={loginInitialMode}
+          initialError={loginInitialError}
+          initialEmail={loginInitialEmail}
+          pendingOAuthConfirm={pendingOAuthConfirm}
+          canClose={Boolean(user)}
+          onClearInitialError={() => {
+            setLoginInitialError('');
+            setLoginInitialEmail('');
+          }}
+          onClearOAuthConfirm={() => {
+            setPendingOAuthConfirm(null);
+            setLoginInitialMode('welcome');
+          }}
+          onClose={() => {
+            if (user) setIsLoginOpen(false);
+          }}
+          onSuccess={handleLoginSuccess}
+          onLoginSuccess={handleLoginSuccess}
+        />
+      )}
 
       {isProfileOpen && (
         <ProfileModal
@@ -771,11 +1036,29 @@ const App = () => {
             setIsProfileOpen(false);
             setIsDeleteConfirmOpen(true);
           }}
-          onOpenLogin={() => {
+          onOpenLogin={(targetMode = 'login') => {
             setIsProfileOpen(false);
-            setLoginInitialMode('welcome');
+            setLoginInitialMode(targetMode);
             setIsLoginOpen(true);
           }}
+          onOpenGuestUpgrade={() => {
+            setIsProfileOpen(false);
+            setIsGuestUpgradeOpen(true);
+          }}
+          onOpenForgotPassword={(userEmail) => {
+            setIsProfileOpen(false);
+            setLoginInitialEmail(userEmail || '');
+            setLoginInitialMode('forgot_email');
+            setIsLoginOpen(true);
+          }}
+        />
+      )}
+
+      {isGuestUpgradeOpen && (
+        <GuestUpgradeModal
+          isOpen={isGuestUpgradeOpen}
+          onClose={() => setIsGuestUpgradeOpen(false)}
+          onSuccess={handleLoginSuccess}
         />
       )}
 
@@ -791,12 +1074,17 @@ const App = () => {
         <OAuthPasswordSetupModal
           isOpen={isOAuthPasswordOpen}
           initialUsername={user?.username}
+          onSkip={() => setIsOAuthPasswordOpen(false)}
           onSuccess={() => {
             setIsOAuthPasswordOpen(false);
-            getUserProfile().then((data) => {
-              setUser(data);
-              fetchAndHydrateSessions(true);
-            });
+            getUserProfile()
+              .then((data) => {
+                setUser(data);
+                fetchAndHydrateSessions(!activeSessionId);
+              })
+              .catch((err) => {
+                console.warn('Failed to reload profile after credential setup:', err);
+              });
           }}
         />
       )}

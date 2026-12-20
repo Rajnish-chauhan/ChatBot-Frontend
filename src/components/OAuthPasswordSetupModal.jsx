@@ -1,7 +1,14 @@
 import React, { useState, useEffect } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { setCredentials, checkUsernameExists } from "../api/ChatApi";
+import PasswordStrengthIndicator from "./PasswordStrengthIndicator";
 
-export default function OAuthPasswordSetupModal({ isOpen, initialUsername, onSuccess }) {
+export default function OAuthPasswordSetupModal({
+  isOpen,
+  initialUsername,
+  onSuccess,
+  onSkip,
+}) {
   const [setupUsername, setSetupUsername] = useState(initialUsername || "");
   const [setupPassword, setSetupPassword] = useState("");
   const [setupConfirmPassword, setSetupConfirmPassword] = useState("");
@@ -12,24 +19,28 @@ export default function OAuthPasswordSetupModal({ isOpen, initialUsername, onSuc
 
   const [usernameExists, setUsernameExists] = useState(false);
   const [checkingUsername, setCheckingUsername] = useState(false);
+  const [prevSync, setPrevSync] = useState({ isOpen, initialUsername });
 
-  useEffect(() => {
-    if (initialUsername) {
-      setSetupUsername(initialUsername);
-    }
-  }, [initialUsername]);
-
-  // Live check whether the chosen username is already taken by another user
-  useEffect(() => {
-    const trimmed = setupUsername.trim();
-    if (!isOpen || !trimmed || trimmed.length < 2 || trimmed === initialUsername) {
+  if (prevSync.isOpen !== isOpen || prevSync.initialUsername !== initialUsername) {
+    setPrevSync({ isOpen, initialUsername });
+    if (isOpen) {
+      setSetupUsername(initialUsername || "");
+      setSetupPassword("");
+      setSetupConfirmPassword("");
+      setSetupError("");
       setUsernameExists(false);
       setCheckingUsername(false);
+    }
+  }
+
+  useEffect(() => {
+    const trimmed = setupUsername.trim();
+    if (!isOpen || !trimmed || trimmed.length < 2 || trimmed === initialUsername || trimmed.toLowerCase().startsWith("guest_")) {
       return;
     }
 
-    setCheckingUsername(true);
     const timer = setTimeout(async () => {
+      setCheckingUsername(true);
       try {
         const res = await checkUsernameExists(trimmed);
         setUsernameExists(Boolean(res?.exists));
@@ -49,30 +60,35 @@ export default function OAuthPasswordSetupModal({ isOpen, initialUsername, onSuc
     e.preventDefault();
     setSetupError("");
 
-    if (!setupUsername.trim() || !setupPassword.trim()) {
+    const cleanUsername = setupUsername.trim();
+    if (!cleanUsername || !setupPassword) {
       setSetupError("Please fill in all required fields.");
       return;
     }
-
+    if (cleanUsername.length < 2 || cleanUsername.length > 40) {
+      setSetupError("Username must be between 2 and 40 characters.");
+      return;
+    }
+    if (cleanUsername.toLowerCase().startsWith("guest_")) {
+      setSetupError("Usernames cannot start with 'guest_'.");
+      return;
+    }
     if (usernameExists) {
       setSetupError("This username is already taken. Please choose another.");
       return;
     }
-
+    if (setupPassword.length < 6) {
+      setSetupError("Password must be at least 6 characters long.");
+      return;
+    }
     if (setupPassword !== setupConfirmPassword) {
       setSetupError("Passwords do not match. Please ensure both passwords match.");
       return;
     }
 
-    if (setupPassword.length < 6) {
-      setSetupError("Password must be at least 6 characters long.");
-      return;
-    }
-
     setSetupLoading(true);
-
     try {
-      const res = await setCredentials(setupUsername.trim(), setupPassword);
+      const res = await setCredentials(cleanUsername, setupPassword);
       if (onSuccess) onSuccess(res.token, res.username);
     } catch (err) {
       setSetupError(err.message || "Failed to set credentials.");
@@ -82,39 +98,55 @@ export default function OAuthPasswordSetupModal({ isOpen, initialUsername, onSuc
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm px-4">
-      <div className="bg-white dark:bg-[#1e1e1e] p-6 rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 dark:border-slate-800">
-        <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-1">
-          Complete Account Setup
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/20 dark:bg-black/75 backdrop-blur-sm px-4 animate-fadeIn">
+      <div className="bg-white dark:bg-zinc-950 p-6 rounded-2xl shadow-xl w-full max-w-sm border border-zinc-200 dark:border-zinc-800">
+        <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 mb-1">
+          Complete account setup
         </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 leading-relaxed">
-          You signed in with Google. Set your username and password to finalize your account.
+        <p className="text-xs text-zinc-500 dark:text-zinc-400 mb-4 leading-relaxed">
+          Set a username and password so you can also sign in directly without Google.
         </p>
 
         {setupError && (
-          <div className="mb-3 p-2 text-xs bg-red-500/10 border border-red-500/20 text-red-500 rounded text-center">
+          <div className="mb-3 p-2.5 text-xs bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 rounded-lg">
             {setupError}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
-              Choose Username
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+              Username
             </label>
             <input
               type="text"
               required
+              minLength={2}
+              maxLength={40}
               value={setupUsername}
-              onChange={(e) => setSetupUsername(e.target.value)}
-              className={`w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#2d2d2d] border text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 ${
-                usernameExists
-                  ? "border-red-500 focus:ring-red-500"
-                  : "border-slate-300 dark:border-slate-700 focus:ring-blue-500"
+              onChange={(e) => {
+                const val = e.target.value;
+                setSetupUsername(val);
+                setUsernameExists(false);
+                const trimmedVal = val.trim();
+                setCheckingUsername(
+                  trimmedVal.length >= 2 &&
+                  trimmedVal !== initialUsername &&
+                  !trimmedVal.toLowerCase().startsWith("guest_")
+                );
+              }}
+              className={`w-full h-9 px-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border text-zinc-900 dark:text-zinc-100 text-sm focus:outline-none focus:ring-2 ${
+                usernameExists || setupUsername.trim().toLowerCase().startsWith("guest_")
+                  ? "border-red-500 focus:border-red-500 focus:ring-red-500/15"
+                  : "border-zinc-200 dark:border-zinc-800 focus:border-zinc-400 focus:ring-zinc-900/5 dark:focus:border-zinc-600 dark:focus:ring-white/10"
               }`}
             />
-            {setupUsername.trim().length >= 2 && setupUsername.trim() !== initialUsername && (
-              <p className={`text-[11px] mt-1 ${usernameExists ? "text-red-500" : "text-emerald-500"}`}>
+            {setupUsername.trim().toLowerCase().startsWith("guest_") ? (
+              <p className="text-[11px] mt-1 text-red-600 dark:text-red-400">
+                Usernames cannot start with &apos;guest_&apos;.
+              </p>
+            ) : setupUsername.trim().length >= 2 && setupUsername.trim() !== initialUsername && (
+              <p className={`text-[11px] mt-1 ${usernameExists ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`}>
                 {checkingUsername
                   ? "Checking username..."
                   : usernameExists
@@ -125,88 +157,89 @@ export default function OAuthPasswordSetupModal({ isOpen, initialUsername, onSuc
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
-              Set Password
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+              Password
             </label>
             <div className="relative flex items-center">
               <input
                 type={showPassword ? "text" : "password"}
                 required
-                placeholder="••••••••"
+                autoComplete="new-password"
+                placeholder="Min. 6 characters"
                 value={setupPassword}
                 onChange={(e) => setSetupPassword(e.target.value)}
-                className="w-full px-3 py-2 pr-10 rounded-lg bg-slate-50 dark:bg-[#2d2d2d] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full h-9 px-3 pr-9 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/5 dark:focus:border-zinc-600 dark:focus:ring-white/10"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-2 p-1 text-slate-400 hover:text-slate-200"
+                className="absolute right-2.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                aria-label="Toggle password visibility"
               >
-                {showPassword ? (
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" />
-                  </svg>
-                ) : (
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                  </svg>
-                )}
+                {showPassword ? <Eye className="w-4 h-4 pointer-events-none" /> : <EyeOff className="w-4 h-4 pointer-events-none" />}
               </button>
             </div>
+            <PasswordStrengthIndicator password={setupPassword} />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
-              Confirm Password
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+              Confirm password
             </label>
             <div className="relative flex items-center">
               <input
                 type={showConfirmPassword ? "text" : "password"}
                 required
+                autoComplete="new-password"
                 placeholder="••••••••"
                 value={setupConfirmPassword}
                 onChange={(e) => setSetupConfirmPassword(e.target.value)}
-                className={`w-full px-3 py-2 pr-10 rounded-lg bg-slate-50 dark:bg-[#2d2d2d] border text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 ${
+                className={`w-full h-9 px-3 pr-9 rounded-lg bg-zinc-50 dark:bg-zinc-900 border text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 text-sm focus:outline-none focus:ring-2 ${
                   setupConfirmPassword && setupPassword !== setupConfirmPassword
-                    ? "border-red-500 focus:ring-red-500"
-                    : "border-slate-300 dark:border-slate-700 focus:ring-blue-500"
+                    ? "border-red-500 focus:border-red-500 focus:ring-red-500/15"
+                    : "border-zinc-200 dark:border-zinc-800 focus:border-zinc-400 focus:ring-zinc-900/5 dark:focus:border-zinc-600 dark:focus:ring-white/10"
                 }`}
               />
               <button
                 type="button"
                 onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                className="absolute right-2 p-1 text-slate-400 hover:text-slate-200"
+                className="absolute right-2.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                aria-label="Toggle confirm password visibility"
               >
-                {showConfirmPassword ? (
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" />
-                  </svg>
-                ) : (
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                  </svg>
-                )}
+                {showConfirmPassword ? <Eye className="w-4 h-4 pointer-events-none" /> : <EyeOff className="w-4 h-4 pointer-events-none" />}
               </button>
             </div>
             {setupConfirmPassword && setupPassword !== setupConfirmPassword && (
-              <p className="text-red-500 text-[11px] mt-1">Passwords do not match.</p>
+              <p className="text-red-600 dark:text-red-400 text-[11px] mt-1">Passwords do not match.</p>
             )}
           </div>
 
-          <button
-            type="submit"
-            disabled={
-              setupLoading ||
-              usernameExists ||
-              checkingUsername ||
-              Boolean(setupConfirmPassword && setupPassword !== setupConfirmPassword)
-            }
-            className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium text-sm transition disabled:opacity-50 mt-2"
-          >
-            {setupLoading ? "Saving..." : "Save Credentials"}
-          </button>
+          <div className="space-y-2 pt-1">
+            <button
+              type="submit"
+              disabled={
+                setupLoading ||
+                usernameExists ||
+                checkingUsername ||
+                setupUsername.trim().toLowerCase().startsWith("guest_") ||
+                Boolean(setupConfirmPassword && setupPassword !== setupConfirmPassword)
+              }
+              className="w-full h-9 bg-zinc-900 hover:bg-zinc-800 text-white dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 rounded-lg font-medium text-xs transition-colors disabled:opacity-45"
+            >
+              {setupLoading ? "Saving..." : "Save credentials"}
+            </button>
+
+            {onSkip && (
+              <button
+                type="button"
+                onClick={onSkip}
+                disabled={setupLoading}
+                className="w-full py-1.5 text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+              >
+                Skip for now
+              </button>
+            )}
+          </div>
         </form>
       </div>
     </div>

@@ -1,7 +1,98 @@
 import React, { useState, useRef, useEffect } from "react";
-import { Mic, Square, Send, Plus, X, Pause, AlertCircle } from "lucide-react";
+import { Mic, Square, ArrowUp, Plus, X, AlertCircle, Loader2 } from "lucide-react";
+import { transcribeAudio } from "../api/ChatApi";
+import AttachmentChip from "./AttachmentChip";
 
 const MAX_TOTAL_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB maximum limit enforced in background
+const VOICE_LANG_STORAGE_KEY = "chat_voice_lang";
+const VOICE_LANG_OPTIONS = [
+  { code: "auto", shortLabel: "Auto", speechLang: null, title: "Auto voice language (English / Hindi / Bhojpuri)" },
+  { code: "en", shortLabel: "EN", speechLang: "en-IN", title: "English voice input" },
+  { code: "hi", shortLabel: "हिं", speechLang: "hi-IN", title: "Hindi (हिंदी) voice input" },
+  { code: "bho", shortLabel: "भो", speechLang: null, title: "Bhojpuri (भोजपुरी) voice input" },
+];
+
+const getInitialVoiceLang = () => {
+  if (typeof window === "undefined") return "auto";
+  try {
+    const saved = window.localStorage.getItem(VOICE_LANG_STORAGE_KEY);
+    return VOICE_LANG_OPTIONS.some((opt) => opt.code === saved) ? saved : "auto";
+  } catch {
+    return "auto";
+  }
+};
+
+const safeCall = (fn) => {
+  try {
+    fn();
+  } catch {
+    // Ignore cleanup errors on inactive browser media/recognition objects
+  }
+};
+
+const pickRecorderConfig = () => {
+  if (typeof window === "undefined" || typeof window.MediaRecorder === "undefined") {
+    return null;
+  }
+  const candidates = [
+    { mimeType: "audio/webm;codecs=opus", ext: "webm" },
+    { mimeType: "audio/webm", ext: "webm" },
+    { mimeType: "audio/ogg;codecs=opus", ext: "ogg" },
+    { mimeType: "audio/mp4", ext: "mp4" },
+  ];
+  if (typeof MediaRecorder.isTypeSupported === "function") {
+    for (const candidate of candidates) {
+      if (MediaRecorder.isTypeSupported(candidate.mimeType)) {
+        return candidate;
+      }
+    }
+  }
+  return { mimeType: "", ext: "webm" };
+};
+
+const formatMicAccessError = (err) => {
+  const name = err?.name || "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+    return "Microphone access was blocked or denied. Allow microphone permission in your browser settings and try again.";
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No microphone device found. Connect or enable a microphone and try again.";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "Microphone is busy or unavailable because another application is using it.";
+  }
+  return err?.message || "Unable to access microphone in this browser.";
+};
+
+const InlineAlert = ({ variant = "default", message, onDismiss }) => (
+  <div
+    role="alert"
+    className={`w-fit max-w-full flex items-center gap-2.5 rounded-xl border px-3.5 py-2 text-[13px] leading-snug shadow-xs animate-fadeIn ${
+      variant === "destructive"
+        ? "border-red-200/90 bg-red-50/80 text-red-900 dark:border-red-900/60 dark:bg-red-950/35 dark:text-red-200"
+        : "border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+    }`}
+  >
+    <AlertCircle
+      size={15}
+      className={`shrink-0 ${
+        variant === "destructive"
+          ? "text-red-500 dark:text-red-400"
+          : "text-amber-500 dark:text-amber-400"
+      }`}
+    />
+    <span>{message}</span>
+    <button
+      type="button"
+      onClick={onDismiss}
+      aria-label="Dismiss notice"
+      title="Dismiss"
+      className="ml-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+    >
+      <X size={13} strokeWidth={2} />
+    </button>
+  </div>
+);
 
 const MessageInput = ({
   onSendMessage,
@@ -14,50 +105,250 @@ const MessageInput = ({
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [rejectedFiles, setRejectedFiles] = useState([]);
   const [fileLimitWarning, setFileLimitWarning] = useState("");
+  const [voiceWarning, setVoiceWarning] = useState("");
   const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [voiceLang, setVoiceLang] = useState(getInitialVoiceLang);
 
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
   const recognitionRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
   const baseTextRef = useRef("");
+  const hadSpeechResultRef = useRef(false);
+  const fallbackStartedRef = useRef(false);
+  const userStoppedRef = useRef(false);
+  const sessionSeqRef = useRef(0);
+  const stopTimeoutRef = useRef(null);
+  const fileWarningTimeoutRef = useRef(null);
+  const [voiceMode, setVoiceMode] = useState("idle");
 
   const handleStop = onStopStreaming || onStopGeneration;
 
+  const showFileWarning = (message, durationMs = 4000) => {
+    if (fileWarningTimeoutRef.current) {
+      clearTimeout(fileWarningTimeoutRef.current);
+    }
+    setFileLimitWarning(message);
+    fileWarningTimeoutRef.current = setTimeout(() => {
+      setFileLimitWarning("");
+      fileWarningTimeoutRef.current = null;
+    }, durationMs);
+  };
+
+  const clearStopTimeout = () => {
+    if (stopTimeoutRef.current) {
+      clearTimeout(stopTimeoutRef.current);
+      stopTimeoutRef.current = null;
+    }
+  };
+
+  const stopMediaTracks = () => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => safeCall(() => track.stop()));
+      mediaStreamRef.current = null;
+    }
+  };
+
   useEffect(() => {
     return () => {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {}
+      sessionSeqRef.current += 1;
+      clearStopTimeout();
+      if (fileWarningTimeoutRef.current) {
+        clearTimeout(fileWarningTimeoutRef.current);
       }
+      if (recognitionRef.current) {
+        safeCall(() => recognitionRef.current.abort());
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        safeCall(() => mediaRecorderRef.current.stop());
+      }
+      stopMediaTracks();
     };
   }, []);
 
+  const finalizeRecordedAudio = async (chunks, recorderConfig, activeVoiceLang = voiceLang) => {
+    if (!chunks || chunks.length === 0) {
+      setVoiceWarning("No audio was captured from your microphone. Check that your microphone is unmuted and allowed in browser settings.");
+      return;
+    }
+
+    const blobType = recorderConfig.mimeType || "audio/webm";
+    const audioBlob = new Blob(chunks, { type: blobType });
+    if (audioBlob.size === 0) {
+      setVoiceWarning("No audio was captured from your microphone. Check that your microphone is unmuted and allowed in browser settings.");
+      return;
+    }
+
+    setIsTranscribing(true);
+    setVoiceMode("transcribing");
+    try {
+      const result = await transcribeAudio(audioBlob, `voice.${recorderConfig.ext}`, activeVoiceLang);
+      if (result?.text) {
+        appendSpokenText(result.text);
+      } else {
+        setVoiceWarning("Could not detect clear speech. Please try speaking closer to your microphone.");
+      }
+    } catch (err) {
+      setVoiceWarning(err?.message || "Voice transcription failed. Please try again.");
+    } finally {
+      setIsTranscribing(false);
+      setVoiceMode("idle");
+    }
+  };
+
+  const appendSpokenText = (spoken) => {
+    const cleanSpoken = (spoken || "").trim();
+    const base = baseTextRef.current;
+    const fullText = base ? (cleanSpoken ? `${base} ${cleanSpoken}` : base) : cleanSpoken;
+
+    setText(fullText);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
+    }
+  };
+
+  // Fallback for Chromium/Electron webviews and multilingual Auto / Bhojpuri Whisper transcription
+  const startMediaRecorderFallback = async (sessionId, activeVoiceLang = voiceLang) => {
+    if (sessionId !== sessionSeqRef.current || userStoppedRef.current) {
+      return;
+    }
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      setVoiceWarning("Microphone capture is not supported in this browser. Please try Chrome or Edge.");
+      setIsRecording(false);
+      setVoiceMode("idle");
+      return;
+    }
+
+    const recorderConfig = pickRecorderConfig();
+    if (!recorderConfig) {
+      setVoiceWarning("Audio recording is not supported in this browser.");
+      setIsRecording(false);
+      setVoiceMode("idle");
+      return;
+    }
+
+    setIsRecording(false);
+    try {
+      stopMediaTracks();
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (sessionId !== sessionSeqRef.current || userStoppedRef.current) {
+        stream.getTracks().forEach((track) => safeCall(() => track.stop()));
+        return;
+      }
+
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+
+      const recorder = recorderConfig.mimeType
+        ? new MediaRecorder(stream, { mimeType: recorderConfig.mimeType })
+        : new MediaRecorder(stream);
+
+      let finalized = false;
+      const runFinalize = async () => {
+        if (finalized) return;
+        finalized = true;
+        clearStopTimeout();
+        stopMediaTracks();
+        setIsRecording(false);
+        setVoiceMode("idle");
+
+        const chunks = audioChunksRef.current;
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = null;
+        await finalizeRecordedAudio(chunks, recorderConfig, activeVoiceLang);
+      };
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        clearStopTimeout();
+        stopMediaTracks();
+        mediaRecorderRef.current = null;
+        setIsRecording(false);
+        setVoiceMode("idle");
+        setVoiceWarning("Microphone recording failed. Check your audio input device and try again.");
+      };
+
+      recorder.onstop = () => {
+        runFinalize();
+      };
+
+      recorder._finalizeFallback = runFinalize;
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setIsRecording(true);
+      setVoiceMode("recording-media");
+    } catch (err) {
+      stopMediaTracks();
+      setIsRecording(false);
+      setVoiceMode("idle");
+      setVoiceWarning(formatMicAccessError(err));
+    }
+  };
+
+  const cycleVoiceLang = () => {
+    if (isRecording || isTranscribing) return;
+    const idx = VOICE_LANG_OPTIONS.findIndex((opt) => opt.code === voiceLang);
+    const next = VOICE_LANG_OPTIONS[(idx + 1) % VOICE_LANG_OPTIONS.length];
+    setVoiceLang(next.code);
+    try {
+      window.localStorage.setItem(VOICE_LANG_STORAGE_KEY, next.code);
+    } catch {
+      // Ignore storage persistence errors
+    }
+  };
+
+  const activeVoiceOption =
+    VOICE_LANG_OPTIONS.find((opt) => opt.code === voiceLang) || VOICE_LANG_OPTIONS[0];
+
   const startRecording = () => {
+    if (isTranscribing) return;
+    clearStopTimeout();
+    setVoiceWarning("");
+    baseTextRef.current = text.trim();
+    hadSpeechResultRef.current = false;
+    fallbackStartedRef.current = false;
+    userStoppedRef.current = false;
+    sessionSeqRef.current += 1;
+    const sessionId = sessionSeqRef.current;
+    const selectedLangOption = activeVoiceOption;
+
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      alert("Speech recognition is not supported in this browser. Please use Chrome or Edge.");
+    if (!SpeechRecognition || !selectedLangOption.speechLang) {
+      startMediaRecorderFallback(sessionId, selectedLangOption.code);
       return;
     }
 
     if (recognitionRef.current) {
-      try {
-        recognitionRef.current.abort();
-      } catch {}
+      safeCall(() => recognitionRef.current.abort());
     }
-
-    baseTextRef.current = text.trim();
 
     const recognition = new SpeechRecognition();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = "en-US";
+    recognition.lang = selectedLangOption.speechLang;
 
     recognition.onstart = () => {
+      if (sessionId !== sessionSeqRef.current || userStoppedRef.current) {
+        safeCall(() => recognition.abort());
+        return;
+      }
       setIsRecording(true);
+      setVoiceMode("recording-speech");
     };
 
     recognition.onresult = (event) => {
+      if (sessionId !== sessionSeqRef.current) return;
+      hadSpeechResultRef.current = true;
       let finalTranscript = "";
       let interimTranscript = "";
 
@@ -71,27 +362,46 @@ const MessageInput = ({
         }
       }
 
-      const spokenText = (finalTranscript + interimTranscript).trim();
-      const base = baseTextRef.current;
-      const fullText = base ? (spokenText ? `${base} ${spokenText}` : base) : spokenText;
-
-      setText(fullText);
-
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "auto";
-        textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
-      }
+      appendSpokenText(finalTranscript + interimTranscript);
     };
 
     recognition.onerror = (event) => {
+      if (sessionId !== sessionSeqRef.current || userStoppedRef.current) return;
       console.warn("Speech recognition error:", event.error);
-      if (event.error !== "no-speech") {
-        setIsRecording(false);
+
+      if (event.error === "no-speech" || event.error === "aborted") {
+        return;
+      }
+
+      if (
+        (event.error === "network" || event.error === "service-not-allowed" || event.error === "language-not-supported") &&
+        !hadSpeechResultRef.current &&
+        !fallbackStartedRef.current
+      ) {
+        fallbackStartedRef.current = true;
+        safeCall(() => recognition.abort());
+        recognitionRef.current = null;
+        startMediaRecorderFallback(sessionId, selectedLangOption.code);
+        return;
+      }
+
+      setIsRecording(false);
+      setVoiceMode("idle");
+      if (event.error === "not-allowed") {
+        setVoiceWarning("Microphone access denied. Allow microphone permission in your browser settings.");
+      } else if (event.error === "audio-capture") {
+        setVoiceWarning("No microphone detected. Please connect or enable a microphone and try again.");
+      } else {
+        setVoiceWarning(`Voice input stopped (${event.error}). Please try again.`);
       }
     };
 
     recognition.onend = () => {
-      setIsRecording(false);
+      if (sessionId !== sessionSeqRef.current) return;
+      if (!fallbackStartedRef.current) {
+        setIsRecording(false);
+        setVoiceMode("idle");
+      }
     };
 
     recognitionRef.current = recognition;
@@ -99,19 +409,47 @@ const MessageInput = ({
     try {
       recognition.start();
       setIsRecording(true);
+      setVoiceMode("recording-speech");
     } catch (err) {
       console.warn("Speech recognition failed to start:", err);
-      setIsRecording(false);
+      fallbackStartedRef.current = true;
+      startMediaRecorderFallback(sessionId, selectedLangOption.code);
     }
   };
 
   const stopRecording = () => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {}
-    }
+    userStoppedRef.current = true;
     setIsRecording(false);
+    setVoiceMode("stopping");
+
+    if (recognitionRef.current) {
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+      safeCall(() => rec.stop());
+    }
+
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      if (recorder.state === "recording") {
+        safeCall(() => recorder.requestData());
+      }
+      safeCall(() => recorder.stop());
+      stopMediaTracks();
+
+      // Safety fallback in case Chromium/Electron fails to emit MediaRecorder.onstop on silent streams
+      clearStopTimeout();
+      stopTimeoutRef.current = setTimeout(() => {
+        if (typeof recorder._finalizeFallback === "function") {
+          recorder._finalizeFallback();
+        } else {
+          mediaRecorderRef.current = null;
+          setVoiceMode("idle");
+        }
+      }, 1500);
+    } else {
+      stopMediaTracks();
+      setVoiceMode("idle");
+    }
   };
 
   // Validate file size and count in the background without cluttering the UI with byte counters
@@ -126,20 +464,37 @@ const MessageInput = ({
     const newlyRejected = [];
 
     for (const file of incomingFiles) {
+      const isDuplicate =
+        selectedFiles.some(
+          (existing) =>
+            existing.name === file.name &&
+            existing.size === file.size &&
+            existing.lastModified === file.lastModified
+        ) ||
+        acceptedBatch.some(
+          (added) =>
+            added.name === file.name &&
+            added.size === file.size &&
+            added.lastModified === file.lastModified
+        );
+      if (isDuplicate) {
+        showFileWarning(`"${file.name}" is already attached.`, 3500);
+        continue;
+      }
+
       // Block if single file or cumulative total exceeds 20 MB
       if (file.size > MAX_TOTAL_SIZE_BYTES || runningBytes + file.size > MAX_TOTAL_SIZE_BYTES) {
         newlyRejected.push({
           id: `${file.name}_${Date.now()}_${Math.random()}`,
           name: file.name,
-          message: `File size too long: "${file.name}" exceeds the maximum allowed size limit and could not be uploaded.`,
+          message: `"${file.name}" exceeds the 20 MB limit and couldn't be attached.`,
         });
         continue;
       }
 
       // Enforce maximum of 3 files per message
       if (currentCount >= 3) {
-        setFileLimitWarning("Upload limit: You can attach a maximum of 3 files per message.");
-        setTimeout(() => setFileLimitWarning(""), 4500);
+        showFileWarning("You can attach up to 3 files per message.", 4500);
         break;
       }
 
@@ -199,65 +554,52 @@ const MessageInput = ({
   };
 
   return (
-    <div className="flex flex-col gap-2 w-full">
+    <div className="flex flex-col gap-2.5 w-full">
+      {voiceWarning && (
+        <InlineAlert
+          message={voiceWarning}
+          onDismiss={() => setVoiceWarning("")}
+        />
+      )}
+
       {fileLimitWarning && (
-        <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs animate-fadeIn">
-          <span>{fileLimitWarning}</span>
-          <button type="button" onClick={() => setFileLimitWarning("")} className="p-1 hover:text-slate-900 dark:hover:text-white">
-            ✕
-          </button>
-        </div>
+        <InlineAlert
+          message={fileLimitWarning}
+          onDismiss={() => setFileLimitWarning("")}
+        />
       )}
 
-      {/* Warning banner shown only for the specific file where the size limit was exceeded */}
+      {/* Warning banner shown only for files exceeding the size limit */}
       {rejectedFiles.length > 0 && (
-        <div className="flex flex-col gap-1.5 px-1 animate-fadeIn">
+        <div className="flex flex-col gap-1.5">
           {rejectedFiles.map((item) => (
-            <div
+            <InlineAlert
               key={item.id}
-              className="flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-xl text-xs border bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300 shadow-xs"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <AlertCircle size={15} className="shrink-0 text-rose-500 dark:text-rose-400" />
-                <span className="leading-snug font-medium">{item.message}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => dismissRejectedFile(item.id)}
-                className="text-rose-400 hover:text-rose-200 p-0.5 rounded shrink-0"
-                title="Dismiss"
-              >
-                <X size={14} />
-              </button>
-            </div>
+              variant="destructive"
+              message={item.message}
+              onDismiss={() => dismissRejectedFile(item.id)}
+            />
           ))}
         </div>
       )}
 
-      {/* Clean attached file badges without visible size or counter labels */}
+      {/* Attached file chips */}
       {selectedFiles.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 px-1">
+        <div className="flex flex-wrap items-center gap-2 px-0.5">
           {selectedFiles.map((file, idx) => (
-            <div
-              key={idx}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs border bg-slate-100 border-slate-200 text-slate-800 dark:bg-[#1f2128] dark:border-[#2e313b] dark:text-gray-200"
-            >
-              <span>📄</span>
-              <span className="max-w-[160px] truncate font-medium">{file.name}</span>
-              <button
-                type="button"
-                onClick={() => removeFile(idx)}
-                className="text-gray-400 hover:text-red-500 p-0.5 rounded transition-colors"
-                title="Remove file"
-              >
-                <X size={14} />
-              </button>
-            </div>
+            <AttachmentChip
+              key={`${file.name}-${file.lastModified}-${idx}`}
+              file={file}
+              onRemove={() => removeFile(idx)}
+            />
           ))}
         </div>
       )}
 
-      <div className="relative flex items-center gap-2 border rounded-2xl p-2 transition-colors duration-200 bg-white border-slate-200 focus-within:border-blue-500 shadow-xs dark:bg-[#21232b] dark:border-[#2e313b] dark:focus-within:border-blue-500 dark:shadow-md">
+      <div
+        data-voice-mode={voiceMode}
+        className="relative flex items-end gap-1.5 rounded-2xl border border-zinc-200 bg-white p-2 shadow-xs transition-all duration-150 focus-within:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-900/5 dark:border-zinc-800 dark:bg-zinc-900 dark:focus-within:border-zinc-600 dark:focus-within:ring-white/10"
+      >
         <input
           ref={fileInputRef}
           type="file"
@@ -271,16 +613,16 @@ const MessageInput = ({
           type="button"
           onClick={() => {
             if (selectedFiles.length >= 3) {
-              setFileLimitWarning("Upload limit reached: Maximum of 3 files allowed.");
-              setTimeout(() => setFileLimitWarning(""), 4000);
+              showFileWarning("You can attach up to 3 files per message.", 4000);
             } else {
               fileInputRef.current?.click();
             }
           }}
-          className="p-2 rounded-xl transition-colors shrink-0 text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-gray-400 dark:hover:text-gray-100 dark:hover:bg-[#2c2f3a]"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
           title="Attach files"
+          aria-label="Attach files"
         >
-          <Plus size={19} />
+          <Plus size={18} strokeWidth={2} className="pointer-events-none" />
         </button>
 
         <textarea
@@ -293,27 +635,60 @@ const MessageInput = ({
             e.target.style.height = `${Math.min(e.target.scrollHeight, 180)}px`;
           }}
           onKeyDown={handleKeyDown}
-          placeholder={isRecording ? "Listening... Speak now" : "Ask me anything..."}
-          className="flex-1 bg-transparent border-0 text-sm focus:outline-none focus:ring-0 resize-none px-2 py-1 max-h-44 leading-relaxed text-slate-800 placeholder-slate-400 dark:text-gray-100 dark:placeholder-gray-400"
+          placeholder={
+            isRecording
+              ? "Listening... Speak now"
+              : isTranscribing
+                ? "Transcribing voice..."
+                : "Ask me anything..."
+          }
+          className="flex-1 min-h-[36px] bg-transparent border-0 px-1.5 py-1.5 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-0 resize-none max-h-44 dark:text-zinc-100 dark:placeholder:text-zinc-500"
         />
+
+        {!isRecording && !isTranscribing && (
+          <button
+            type="button"
+            onClick={cycleVoiceLang}
+            className="mb-1 flex h-7 shrink-0 items-center justify-center rounded-full border border-zinc-200 px-2 text-[11px] font-medium text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            title={`${activeVoiceOption.title} (click to switch Auto / EN / Hindi / Bhojpuri)`}
+            aria-label={`Voice language: ${activeVoiceOption.shortLabel}`}
+          >
+            {activeVoiceOption.shortLabel}
+          </button>
+        )}
 
         {isRecording ? (
           <button
+            key="voice-stop-btn"
             type="button"
             onClick={stopRecording}
-            className="w-8 h-8 rounded-full bg-red-600 hover:bg-red-500 text-white transition-all shrink-0 flex items-center justify-center shadow-md animate-pulse ring-2 ring-red-500/40"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-600 text-white shadow-xs ring-2 ring-red-500/25 transition-colors hover:bg-red-500"
             title="Stop voice input"
+            aria-label="Stop voice input"
           >
-            <Square size={12} className="fill-white text-white" />
+            <Square size={12} className="fill-current pointer-events-none" />
+          </button>
+        ) : isTranscribing ? (
+          <button
+            key="voice-transcribing-btn"
+            type="button"
+            disabled
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-500 opacity-75 cursor-wait dark:text-zinc-400"
+            title="Transcribing voice..."
+            aria-label="Transcribing voice"
+          >
+            <Loader2 size={18} className="animate-spin pointer-events-none" />
           </button>
         ) : (
           <button
+            key="voice-start-btn"
             type="button"
             onClick={startRecording}
-            className="p-2 rounded-xl transition-colors shrink-0 text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-gray-400 dark:hover:text-gray-200 dark:hover:bg-[#2c2f3a]"
-            title="Search with voice"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            title="Voice input"
+            aria-label="Voice input"
           >
-            <Mic size={19} />
+            <Mic size={18} strokeWidth={1.9} className="pointer-events-none" />
           </button>
         )}
 
@@ -321,22 +696,22 @@ const MessageInput = ({
           <button
             type="button"
             onClick={handleStop}
-            className="w-8 h-8 rounded-xl bg-red-600 hover:bg-red-500 text-white transition-colors shrink-0 flex items-center justify-center shadow-xs"
-            title="Pause response"
-            aria-label="Pause response"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-xs transition-all duration-150 hover:bg-zinc-800 active:scale-95 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+            title="Stop generating"
+            aria-label="Stop generating"
           >
-            <Pause size={14} className="fill-white text-white" />
+            <Square size={12} className="fill-current pointer-events-none" />
           </button>
         ) : (
           <button
             type="button"
             onClick={handleSend}
             disabled={(!text.trim() && selectedFiles.length === 0) || isLoading}
-            className="p-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:hover:bg-blue-600 text-white transition-colors shrink-0 flex items-center justify-center"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-xs transition-all duration-150 hover:bg-zinc-800 active:scale-95 disabled:bg-zinc-200 disabled:text-zinc-400 disabled:shadow-none disabled:active:scale-100 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500"
             title="Send message"
             aria-label="Send message"
           >
-            <Send size={16} />
+            <ArrowUp size={17} strokeWidth={2.25} className="pointer-events-none" />
           </button>
         )}
       </div>

@@ -2,8 +2,25 @@ import React, { useRef, useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism";
-import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
+import { vscDarkPlus, oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
 import Logo from "./Logo";
+import AttachmentChip from "./AttachmentChip";
+
+// Only allow safe HTTP(S), mailto, and relative URLs in rendered markdown links
+const sanitizeMarkdownHref = (rawHref) => {
+  if (!rawHref || typeof rawHref !== "string") return null;
+  const trimmed = rawHref.trim();
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:") {
+      return trimmed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
 
 // Normalize markdown outside code blocks to prevent nested "1. 1. 1." lists on numbered filenames and stray asterisks
 const formatCleanMarkdown = (rawText) => {
@@ -39,10 +56,25 @@ const formatCleanMarkdown = (rawText) => {
 // Code block container with syntax highlighting, copy button, and file download button
 const CodeBlock = ({ language, code }) => {
   const [copied, setCopied] = useState(false);
+  const [isDark, setIsDark] = useState(
+    () => typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+  );
   const normalizedLanguage = language ? language.toLowerCase().trim() : "text";
 
+  useEffect(() => {
+    const syncTheme = () => {
+      setIsDark(document.documentElement.classList.contains("dark"));
+    };
+    window.addEventListener("themeChanged", syncTheme);
+    window.addEventListener("storage", syncTheme);
+    return () => {
+      window.removeEventListener("themeChanged", syncTheme);
+      window.removeEventListener("storage", syncTheme);
+    };
+  }, []);
+
   const handleCopy = () => {
-    navigator.clipboard.writeText(code);
+    navigator.clipboard?.writeText(code)?.catch?.(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -85,9 +117,9 @@ const CodeBlock = ({ language, code }) => {
   };
 
   return (
-    <div className="rounded-xl overflow-hidden my-3 border border-slate-700/60 bg-[#1e1e1e] shadow-md w-full max-w-full">
-      <div className="flex items-center justify-between px-3.5 py-1.5 bg-[#252526] border-b border-slate-700/60 select-none">
-        <span className="text-xs font-medium text-slate-400 font-mono lowercase">
+    <div className="rounded-xl overflow-hidden my-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#18181b] shadow-xs w-full max-w-full">
+      <div className="flex items-center justify-between px-3.5 py-1.5 bg-zinc-100/90 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 select-none">
+        <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400 font-mono lowercase">
           {language || "code"}
         </span>
 
@@ -96,10 +128,10 @@ const CodeBlock = ({ language, code }) => {
             type="button"
             onClick={handleDownload}
             title="Download code"
-            className="text-slate-300 hover:text-white transition-colors flex items-center gap-1 text-xs py-0.5 px-2 rounded hover:bg-slate-700/50"
+            className="text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white transition-colors flex items-center gap-1 text-xs py-0.5 px-2 rounded hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
           >
             <svg
-              xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)"
+              xmlns="http://www.w3.org/2000/svg"
               width="13"
               height="13"
               fill="none"
@@ -118,28 +150,28 @@ const CodeBlock = ({ language, code }) => {
             type="button"
             onClick={handleCopy}
             title="Copy code"
-            className="text-slate-300 hover:text-white transition-colors flex items-center gap-1.5 text-xs py-0.5 px-2 rounded hover:bg-slate-700/50"
+            className="text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white transition-colors flex items-center gap-1.5 text-xs py-0.5 px-2 rounded hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
           >
             {copied ? (
               <>
                 <svg
-                  xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)"
+                  xmlns="http://www.w3.org/2000/svg"
                   width="13"
                   height="13"
                   fill="none"
                   viewBox="0 0 24 24"
                   stroke="currentColor"
                   strokeWidth="2.5"
-                  className="text-emerald-400"
+                  className="text-emerald-600 dark:text-emerald-400"
                 >
                   <polyline points="20 6 9 17 4 12" />
                 </svg>
-                <span className="text-emerald-400 font-medium">Copied!</span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-medium">Copied!</span>
               </>
             ) : (
               <>
                 <svg
-                  xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)"
+                  xmlns="http://www.w3.org/2000/svg"
                   width="13"
                   height="13"
                   fill="none"
@@ -160,11 +192,11 @@ const CodeBlock = ({ language, code }) => {
       <div className="overflow-x-auto text-[13.5px]">
         <SyntaxHighlighter
           language={normalizedLanguage === "code" ? "text" : normalizedLanguage}
-          style={vscDarkPlus}
+          style={isDark ? vscDarkPlus : oneLight}
           customStyle={{
             margin: 0,
             padding: "0.85rem 1rem",
-            background: "#1e1e1e",
+            background: isDark ? "#18181b" : "#fafafa",
             fontSize: "13.5px",
             lineHeight: "1.6",
             fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
@@ -192,7 +224,7 @@ export default function ChatBox({
 
   const copyToClipboard = (text, id) => {
     if (!text) return;
-    navigator.clipboard.writeText(text);
+    navigator.clipboard?.writeText(text)?.catch?.(() => {});
     setCopiedMsgId(id);
     setTimeout(() => setCopiedMsgId(null), 2000);
   };
@@ -204,10 +236,10 @@ export default function ChatBox({
           <div className="mb-4">
             <Logo size={52} />
           </div>
-          <h2 className="text-2xl md:text-3xl font-bold text-slate-800 dark:text-slate-100 mb-2.5 tracking-tight">
+          <h2 className="text-2xl md:text-3xl font-bold text-zinc-900 dark:text-zinc-100 mb-2.5 tracking-tight">
             How can I assist you today?
           </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-md">
+          <p className="text-sm text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-md">
             Ask questions, explore ideas, analyze documents (PDF, PPTX, DOCX, Images), or collaborate on code with intelligent AI assistance.
           </p>
         </div>
@@ -235,34 +267,31 @@ export default function ChatBox({
               <div className="flex flex-col items-end max-w-[90%] md:max-w-[75%]">
                 <div className="px-4 py-2.5 rounded-3xl rounded-tr-md bg-[#f4f4f6] dark:bg-[#27272a] text-zinc-900 dark:text-zinc-100 border border-zinc-200/80 dark:border-zinc-700/60 text-[14.5px] leading-relaxed shadow-xs">
                   {msg.attachments && msg.attachments.length > 0 && (
-                    <div className="mb-2.5 flex flex-wrap gap-2">
+                    <div className={`${msgText.trim() ? "mb-2.5" : ""} flex flex-wrap gap-2`}>
                       {msg.attachments.map((file, fIdx) => (
-                        <div
-                          key={fIdx}
-                          className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-[#18181b] border border-zinc-300 dark:border-zinc-700 text-xs text-zinc-800 dark:text-zinc-200"
-                        >
-                          <span>📄</span>
-                          <span className="truncate max-w-[160px] font-medium">
-                            {file.name}
-                          </span>
-                        </div>
+                        <AttachmentChip
+                          key={`${file?.name || "attachment"}-${fIdx}`}
+                          file={file}
+                        />
                       ))}
                     </div>
                   )}
-                  <span className="whitespace-pre-wrap">{msgText}</span>
+                  {msgText.trim().length > 0 && (
+                    <span className="whitespace-pre-wrap">{msgText}</span>
+                  )}
                 </div>
 
                 <div className="flex items-center mt-1 mr-1">
                   <button
                     type="button"
                     onClick={() => copyToClipboard(msgText, msgId)}
-                    className="flex items-center gap-1 text-[11px] text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 px-1.5 py-0.5 rounded transition-colors"
+                    className="flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 px-1.5 py-0.5 rounded transition-colors"
                     title="Copy message"
                   >
                     {copiedMsgId === msgId ? (
                       <>
                         <svg
-                          className="w-3.5 h-3.5 text-emerald-400"
+                          className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"
                           viewBox="0 0 24 24"
                           fill="none"
                           stroke="currentColor"
@@ -270,7 +299,7 @@ export default function ChatBox({
                         >
                           <polyline points="20 6 9 17 4 12" />
                         </svg>
-                        <span className="text-emerald-400 font-medium">Copied!</span>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">Copied!</span>
                       </>
                     ) : (
                       <>
@@ -376,12 +405,12 @@ export default function ChatBox({
                     )}
                   </div>
                 ) : (
-                  <div className="flex-1 text-slate-900 dark:text-slate-100 text-[15px] leading-relaxed overflow-hidden pt-0.5">
+                  <div className="flex-1 text-zinc-900 dark:text-zinc-100 text-[15px] leading-relaxed overflow-hidden pt-0.5">
                     <ReactMarkdown
                       remarkPlugins={[remarkGfm]}
                       components={{
-                        code({ node, className, children, ...props }) {
-                          const match = /language-(\w+)/.exec(className || "");
+                        code({ className, children, ...props }) {
+                          const match = /language-([^\s]+)/.exec(className || "");
                           const rawChildren = String(children);
                           const isBlockCode =
                             Boolean(match) ||
@@ -400,7 +429,7 @@ export default function ChatBox({
 
                           return (
                             <code
-                              className="bg-slate-200/80 dark:bg-[#2c2f38] text-blue-600 dark:text-blue-400 font-mono text-[13px] px-1.5 py-0.5 rounded border border-slate-300/80 dark:border-slate-700/60"
+                              className="bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-mono text-[13px] px-1.5 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700/80"
                               {...props}
                             >
                               {children}
@@ -416,19 +445,19 @@ export default function ChatBox({
                           </p>
                         ),
                         strong: ({ children }) => (
-                          <strong className="font-semibold text-slate-900 dark:text-white">
+                          <strong className="font-semibold text-zinc-900 dark:text-white">
                             {children}
                           </strong>
                         ),
                         ul: ({ children }) => (
-                          <ul className="list-disc list-outside ml-5 mb-3.5 space-y-2">
+                          <ul className="list-disc list-outside ml-5 mb-3.5 space-y-2 [&_ul]:mt-1.5 [&_ul]:mb-1 [&_ol]:mt-1.5 [&_ol]:mb-1">
                             {children}
                           </ul>
                         ),
                         ol: ({ children, start }) => (
                           <ol
                             start={start}
-                            className="list-decimal list-outside ml-5 mb-3.5 space-y-2"
+                            className="list-decimal list-outside ml-6 mb-3.5 space-y-2 [&_ul]:mt-1.5 [&_ul]:mb-1 [&_ol]:mt-1.5 [&_ol]:mb-1"
                           >
                             {children}
                           </ol>
@@ -437,35 +466,41 @@ export default function ChatBox({
                           <li className="leading-relaxed pl-1">{children}</li>
                         ),
                         blockquote: ({ children }) => (
-                          <blockquote className="border-l-4 border-blue-500 pl-4 py-1 my-3 italic text-slate-600 dark:text-slate-300 bg-slate-100/50 dark:bg-slate-800/30 rounded-r-lg">
+                          <blockquote className="border-l-4 border-zinc-300 dark:border-zinc-700 pl-4 py-1 my-3 italic text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-900/60 rounded-r-lg">
                             {children}
                           </blockquote>
                         ),
                         h1: ({ children }) => (
-                          <h1 className="text-xl font-bold my-3 text-slate-900 dark:text-white">
+                          <h1 className="text-xl font-bold my-3 text-zinc-900 dark:text-white">
                             {children}
                           </h1>
                         ),
                         h2: ({ children }) => (
-                          <h2 className="text-lg font-bold my-2.5 text-slate-900 dark:text-white">
+                          <h2 className="text-lg font-bold my-2.5 text-zinc-900 dark:text-white">
                             {children}
                           </h2>
                         ),
                         h3: ({ children }) => (
-                          <h3 className="text-base font-semibold my-2 text-slate-900 dark:text-white">
+                          <h3 className="text-base font-semibold my-2 text-zinc-900 dark:text-white">
                             {children}
                           </h3>
                         ),
-                        a: ({ href, children }) => (
-                          <a
-                            href={href}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-blue-600 dark:text-blue-400 underline hover:text-blue-500"
-                          >
-                            {children}
-                          </a>
-                        ),
+                        a: ({ href, children }) => {
+                          const safeHref = sanitizeMarkdownHref(href);
+                          if (!safeHref) {
+                            return <span className="text-zinc-700 dark:text-zinc-300">{children}</span>;
+                          }
+                          return (
+                            <a
+                              href={safeHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-600 dark:text-blue-400 underline hover:text-blue-500"
+                            >
+                              {children}
+                            </a>
+                          );
+                        },
                       }}
                     >
                       {formatCleanMarkdown(msgText)}
@@ -476,13 +511,13 @@ export default function ChatBox({
                         <button
                           type="button"
                           onClick={() => copyToClipboard(msgText, msgId)}
-                          className="flex items-center gap-1.5 text-xs text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 px-2 py-1 rounded-md hover:bg-slate-200/50 dark:hover:bg-slate-700/20 transition-colors"
+                          className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 px-2 py-1 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800/60 transition-colors"
                           title="Copy response"
                         >
                           {copiedMsgId === msgId ? (
                             <>
                               <svg
-                                className="w-3.5 h-3.5 text-emerald-400"
+                                className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"
                                 viewBox="0 0 24 24"
                                 fill="none"
                                 stroke="currentColor"
@@ -490,7 +525,7 @@ export default function ChatBox({
                               >
                                 <polyline points="20 6 9 17 4 12" />
                               </svg>
-                              <span className="text-emerald-400 font-medium">
+                              <span className="text-emerald-600 dark:text-emerald-400 font-medium">
                                 Copied!
                               </span>
                             </>

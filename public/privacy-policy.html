@@ -5,17 +5,43 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Privacy & Policy - ChatBot | Rajnish Systems</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script>
+    (function () {
+      var saved = localStorage.getItem("theme") || "dark";
+      document.documentElement.setAttribute("data-theme", saved === "light" ? "light" : "dark");
+    })();
+  </script>
   <style>
     :root {
-      --bg: #0B0F19;
-      --card-bg: #151C2C;
-      --border: #1E293B;
-      --text-main: #F1F5F9;
-      --text-muted: #94A3B8;
+      --bg: #FAFAFA;
+      --card-bg: #FFFFFF;
+      --surface-sub: #F4F4F5;
+      --border: #E4E4E7;
+      --text-main: #18181B;
+      --text-heading: #09090B;
+      --text-subheading: #27272A;
+      --text-muted: #52525B;
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --badge-bg: rgba(37, 99, 235, 0.08);
+      --badge-text: #2563EB;
+      --card-shadow: 0 10px 30px rgba(0, 0, 0, 0.06);
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #09090B;
+      --card-bg: #18181B;
+      --surface-sub: #111114;
+      --border: #27272A;
+      --text-main: #F4F4F5;
+      --text-heading: #FFFFFF;
+      --text-subheading: #E4E4E7;
+      --text-muted: #A1A1AA;
       --accent: #3B82F6;
       --accent-hover: #2563EB;
-      --badge-bg: rgba(59, 130, 246, 0.1);
+      --badge-bg: rgba(59, 130, 246, 0.12);
       --badge-text: #60A5FA;
+      --card-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
     }
 
     * {
@@ -42,7 +68,7 @@
       border: 1px solid var(--border);
       border-radius: 24px;
       padding: 36px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      box-shadow: var(--card-shadow);
       flex: 1;
     }
 
@@ -98,7 +124,7 @@
     .tab-nav {
       display: flex;
       gap: 8px;
-      background-color: #0E1420;
+      background-color: var(--surface-sub);
       padding: 5px;
       border-radius: 14px;
       border: 1px solid var(--border);
@@ -143,7 +169,7 @@
       font-size: 24px;
       font-weight: 800;
       margin-bottom: 6px;
-      color: #FFFFFF;
+      color: var(--text-heading);
     }
 
     .meta-date {
@@ -157,7 +183,7 @@
       font-weight: 700;
       margin-top: 24px;
       margin-bottom: 10px;
-      color: #E2E8F0;
+      color: var(--text-subheading);
       border-left: 3px solid var(--accent);
       padding-left: 10px;
     }
@@ -180,7 +206,7 @@
     }
 
     strong {
-      color: #F8FAFC;
+      color: var(--text-heading);
     }
 
     a {
@@ -189,11 +215,11 @@
     }
 
     a:hover {
-      color: #60A5FA;
+      color: var(--accent-hover);
     }
 
     .callout-box {
-      background-color: #0E1420;
+      background-color: var(--surface-sub);
       border: 1px solid var(--border);
       border-radius: 14px;
       padding: 18px;
@@ -236,7 +262,7 @@
     <div class="brand-header">
       <div class="brand-left">
         <div class="brand-logo">
-          <svg viewBox="0 0 100 100" width="28" height="28" fill="none" xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)">
+          <svg viewBox="0 0 100 100" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M42 35 L50 35 L50 42" stroke="white" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
             <rect x="34" y="42" width="32" height="25" rx="7" stroke="white" stroke-width="6"/>
             <line x1="28" y1="54.5" x2="34" y2="54.5" stroke="white" stroke-width="6" stroke-linecap="round"/>
@@ -257,7 +283,7 @@
 
     <div id="privacy-tab" class="tab-content active">
       <h1>Data Privacy</h1>
-      <div class="meta-date">Last Updated: October 2026 | Operator: Rajnish Systems (<a href="[https://rajnishsystems.in](https://rajnishsystems.in)" target="_blank">rajnishsystems.in</a>)</div>
+      <div class="meta-date">Last Updated: October 2026 | Operator: Rajnish Systems (<a href="https://rajnishsystems.in" target="_blank" rel="noopener noreferrer">rajnishsystems.in</a>)</div>
 
       <h2>1. Privacy Commitment</h2>
       <p>
@@ -299,7 +325,7 @@
       <div class="callout-box">
         <p><strong>Educational & Portfolio Purpose:</strong></p>
         <p style="margin-bottom: 0;">
-          <strong>ChatBot</strong> is designed, engineered, and maintained as a modern full-stack AI learning project by <strong>Rajnish Chauhan</strong> (<a href="[https://rajnishsystems.in](https://rajnishsystems.in)" target="_blank">Rajnish Systems</a>). It serves as a practical implementation of Spring AI, RAG (Retrieval-Augmented Generation), vector databases, and real-time streaming architectures.
+          <strong>ChatBot</strong> is designed, engineered, and maintained as a modern full-stack AI learning project by <strong>Rajnish Chauhan</strong> (<a href="https://rajnishsystems.in" target="_blank" rel="noopener noreferrer">Rajnish Systems</a>). It serves as a practical implementation of Spring AI, RAG (Retrieval-Augmented Generation), vector databases, and real-time streaming architectures.
         </p>
       </div>
 
@@ -333,16 +359,22 @@
       <div class="callout-box">
         <p><strong>Developer & Entity:</strong> Rajnish Systems</p>
         <p><strong>Support Email:</strong> <a href="mailto:rajnishsystems@gmail.com">rajnishsystems@gmail.com</a></p>
-        <p style="margin-bottom: 0;"><strong>Official Website:</strong> <a href="[https://rajnishsystems.in](https://rajnishsystems.in)" target="_blank">[https://rajnishsystems.in](https://rajnishsystems.in)</a></p>
+        <p style="margin-bottom: 0;"><strong>Official Website:</strong> <a href="https://rajnishsystems.in" target="_blank" rel="noopener noreferrer">https://rajnishsystems.in</a></p>
       </div>
     </div>
   </div>
 
   <footer>
-    &copy; 2026 <a href="[https://rajnishsystems.in](https://rajnishsystems.in)" target="_blank">rajnishsystems.in</a>. All rights reserved.
+    &copy; 2026 <a href="https://rajnishsystems.in" target="_blank" rel="noopener noreferrer">rajnishsystems.in</a>. All rights reserved.
   </footer>
 
   <script>
+    window.addEventListener("storage", function (e) {
+      if (e.key === "theme") {
+        document.documentElement.setAttribute("data-theme", e.newValue === "light" ? "light" : "dark");
+      }
+    });
+
     function switchTab(tab) {
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));

@@ -120,6 +120,7 @@ const MessageInput = ({
   const hadSpeechResultRef = useRef(false);
   const fallbackStartedRef = useRef(false);
   const userStoppedRef = useRef(false);
+  const voiceSessionActiveRef = useRef(false);
   const sessionSeqRef = useRef(0);
   const stopTimeoutRef = useRef(null);
   const fileWarningTimeoutRef = useRef(null);
@@ -169,8 +170,12 @@ const MessageInput = ({
     };
   }, []);
 
-  const finalizeRecordedAudio = async (chunks, recorderConfig, activeVoiceLang = voiceLang) => {
+  const finalizeRecordedAudio = async (chunks, recorderConfig, activeVoiceLang = voiceLang, sessionId = sessionSeqRef.current) => {
+    if (sessionId !== sessionSeqRef.current) {
+      return;
+    }
     if (!chunks || chunks.length === 0) {
+      voiceSessionActiveRef.current = false;
       setVoiceWarning("No audio was captured from your microphone. Check that your microphone is unmuted and allowed in browser settings.");
       return;
     }
@@ -178,6 +183,7 @@ const MessageInput = ({
     const blobType = recorderConfig.mimeType || "audio/webm";
     const audioBlob = new Blob(chunks, { type: blobType });
     if (audioBlob.size === 0) {
+      voiceSessionActiveRef.current = false;
       setVoiceWarning("No audio was captured from your microphone. Check that your microphone is unmuted and allowed in browser settings.");
       return;
     }
@@ -186,16 +192,24 @@ const MessageInput = ({
     setVoiceMode("transcribing");
     try {
       const result = await transcribeAudio(audioBlob, `voice.${recorderConfig.ext}`, activeVoiceLang);
+      if (sessionId !== sessionSeqRef.current) {
+        return;
+      }
       if (result?.text) {
         appendSpokenText(result.text);
       } else {
         setVoiceWarning("Could not detect clear speech. Please try speaking closer to your microphone.");
       }
     } catch (err) {
-      setVoiceWarning(err?.message || "Voice transcription failed. Please try again.");
+      if (sessionId === sessionSeqRef.current) {
+        setVoiceWarning(err?.message || "Voice transcription failed. Please try again.");
+      }
     } finally {
-      setIsTranscribing(false);
-      setVoiceMode("idle");
+      if (sessionId === sessionSeqRef.current) {
+        voiceSessionActiveRef.current = false;
+        setIsTranscribing(false);
+        setVoiceMode("idle");
+      }
     }
   };
 
@@ -218,6 +232,7 @@ const MessageInput = ({
     }
 
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      voiceSessionActiveRef.current = false;
       setVoiceWarning("Microphone capture is not supported in this browser. Please try Chrome or Edge.");
       setIsRecording(false);
       setVoiceMode("idle");
@@ -226,6 +241,7 @@ const MessageInput = ({
 
     const recorderConfig = pickRecorderConfig();
     if (!recorderConfig) {
+      voiceSessionActiveRef.current = false;
       setVoiceWarning("Audio recording is not supported in this browser.");
       setIsRecording(false);
       setVoiceMode("idle");
@@ -254,17 +270,22 @@ const MessageInput = ({
         finalized = true;
         clearStopTimeout();
         stopMediaTracks();
+        if (sessionId !== sessionSeqRef.current) {
+          audioChunksRef.current = [];
+          mediaRecorderRef.current = null;
+          return;
+        }
         setIsRecording(false);
         setVoiceMode("idle");
 
         const chunks = audioChunksRef.current;
         audioChunksRef.current = [];
         mediaRecorderRef.current = null;
-        await finalizeRecordedAudio(chunks, recorderConfig, activeVoiceLang);
+        await finalizeRecordedAudio(chunks, recorderConfig, activeVoiceLang, sessionId);
       };
 
       recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) {
+        if (sessionId === sessionSeqRef.current && event.data && event.data.size > 0) {
           audioChunksRef.current.push(event.data);
         }
       };
@@ -273,6 +294,8 @@ const MessageInput = ({
         clearStopTimeout();
         stopMediaTracks();
         mediaRecorderRef.current = null;
+        if (sessionId !== sessionSeqRef.current) return;
+        voiceSessionActiveRef.current = false;
         setIsRecording(false);
         setVoiceMode("idle");
         setVoiceWarning("Microphone recording failed. Check your audio input device and try again.");
@@ -289,6 +312,7 @@ const MessageInput = ({
       setVoiceMode("recording-media");
     } catch (err) {
       stopMediaTracks();
+      voiceSessionActiveRef.current = false;
       setIsRecording(false);
       setVoiceMode("idle");
       setVoiceWarning(formatMicAccessError(err));
@@ -318,6 +342,7 @@ const MessageInput = ({
     hadSpeechResultRef.current = false;
     fallbackStartedRef.current = false;
     userStoppedRef.current = false;
+    voiceSessionActiveRef.current = true;
     sessionSeqRef.current += 1;
     const sessionId = sessionSeqRef.current;
     const selectedLangOption = activeVoiceOption;
@@ -387,6 +412,7 @@ const MessageInput = ({
 
       setIsRecording(false);
       setVoiceMode("idle");
+      voiceSessionActiveRef.current = false;
       if (event.error === "not-allowed") {
         setVoiceWarning("Microphone access denied. Allow microphone permission in your browser settings.");
       } else if (event.error === "audio-capture") {
@@ -399,6 +425,7 @@ const MessageInput = ({
     recognition.onend = () => {
       if (sessionId !== sessionSeqRef.current) return;
       if (!fallbackStartedRef.current) {
+        voiceSessionActiveRef.current = false;
         setIsRecording(false);
         setVoiceMode("idle");
       }
@@ -415,6 +442,40 @@ const MessageInput = ({
       fallbackStartedRef.current = true;
       startMediaRecorderFallback(sessionId, selectedLangOption.code);
     }
+  };
+
+  const discardRecording = () => {
+    sessionSeqRef.current += 1;
+    userStoppedRef.current = true;
+    voiceSessionActiveRef.current = false;
+    baseTextRef.current = "";
+    clearStopTimeout();
+
+    if (recognitionRef.current) {
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      safeCall(() => rec.abort());
+    }
+
+    const recorder = mediaRecorderRef.current;
+    if (recorder) {
+      mediaRecorderRef.current = null;
+      recorder.ondataavailable = null;
+      recorder.onerror = null;
+      recorder.onstop = null;
+      recorder._finalizeFallback = null;
+      if (recorder.state !== "inactive") {
+        safeCall(() => recorder.stop());
+      }
+    }
+    audioChunksRef.current = [];
+    stopMediaTracks();
+    setIsRecording(false);
+    setIsTranscribing(false);
+    setVoiceMode("idle");
   };
 
   const stopRecording = () => {
@@ -535,13 +596,20 @@ const MessageInput = ({
   const handleSend = () => {
     if ((!text.trim() && selectedFiles.length === 0) || isLoading || isStreaming) return;
 
-    if (isRecording) {
-      stopRecording();
+    if (
+      voiceSessionActiveRef.current ||
+      isRecording ||
+      isTranscribing ||
+      recognitionRef.current ||
+      mediaRecorderRef.current
+    ) {
+      discardRecording();
     }
 
     const msgToSend = text;
     const filesToSend = [...selectedFiles];
 
+    baseTextRef.current = "";
     setText("");
     setSelectedFiles([]);
     setRejectedFiles([]);

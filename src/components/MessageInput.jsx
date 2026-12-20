@@ -6,19 +6,19 @@ import AttachmentChip from "./AttachmentChip";
 const MAX_TOTAL_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB maximum limit enforced in background
 const VOICE_LANG_STORAGE_KEY = "chat_voice_lang";
 const VOICE_LANG_OPTIONS = [
-  { code: "auto", shortLabel: "Auto", speechLang: null, title: "Auto voice language (English / Hindi / Bhojpuri)" },
-  { code: "en", shortLabel: "EN", speechLang: "en-IN", title: "English voice input" },
+  { code: "en", shortLabel: "EN", speechLang: "en-IN", title: "English voice input (default)" },
   { code: "hi", shortLabel: "हिं", speechLang: "hi-IN", title: "Hindi (हिंदी) voice input" },
   { code: "bho", shortLabel: "भो", speechLang: null, title: "Bhojpuri (भोजपुरी) voice input" },
+  { code: "auto", shortLabel: "Auto", speechLang: null, title: "Auto voice language (English / Hindi / Bhojpuri)" },
 ];
 
 const getInitialVoiceLang = () => {
-  if (typeof window === "undefined") return "auto";
+  if (typeof window === "undefined") return "en";
   try {
     const saved = window.localStorage.getItem(VOICE_LANG_STORAGE_KEY);
-    return VOICE_LANG_OPTIONS.some((opt) => opt.code === saved) ? saved : "auto";
+    return VOICE_LANG_OPTIONS.some((opt) => opt.code === saved) ? saved : "en";
   } catch {
-    return "auto";
+    return "en";
   }
 };
 
@@ -650,7 +650,7 @@ const MessageInput = ({
             type="button"
             onClick={cycleVoiceLang}
             className="mb-1 flex h-7 shrink-0 items-center justify-center rounded-full border border-zinc-200 px-2 text-[11px] font-medium text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            title={`${activeVoiceOption.title} (click to switch Auto / EN / Hindi / Bhojpuri)`}
+            title={`${activeVoiceOption.title} (click to switch EN / Hindi / Bhojpuri / Auto)`}
             aria-label={`Voice language: ${activeVoiceOption.shortLabel}`}
           >
             {activeVoiceOption.shortLabel}

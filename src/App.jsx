@@ -197,9 +197,13 @@ const normalizeServerMessages = (history) => {
   });
 };
 
+const getInitialIsMobile = () =>
+  typeof window !== 'undefined' ? window.innerWidth < 768 : false;
+
 const App = () => {
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
-  const [isMobile, setIsMobile] = useState(false);
+  const [isMobile, setIsMobile] = useState(getInitialIsMobile);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() => !getInitialIsMobile());
+  const prevIsMobileRef = useRef(getInitialIsMobile());
 
   const [user, setUser] = useState(null);
   const [isLoginOpen, setIsLoginOpen] = useState(false);
@@ -243,7 +247,10 @@ const App = () => {
     const handleResize = () => {
       const mobile = window.innerWidth < 768;
       setIsMobile(mobile);
-      setIsSidebarOpen(!mobile);
+      if (prevIsMobileRef.current !== mobile) {
+        prevIsMobileRef.current = mobile;
+        setIsSidebarOpen(!mobile);
+      }
     };
 
     handleResize();
@@ -485,7 +492,6 @@ const App = () => {
     if (messages.length === 0 && activeSessionId) {
       const currentSession = sessions.find((s) => s.id === activeSessionId);
       if (currentSession && (currentSession.title === 'New chat' || currentSession.title === 'New Chat')) {
-        if (isMobile) setIsSidebarOpen(false);
         return;
       }
     }
@@ -501,15 +507,10 @@ const App = () => {
       setActiveSessionId(null);
       setMessages([]);
     }
-
-    if (isMobile) {
-      setIsSidebarOpen(false);
-    }
   };
 
   const handleSelectSession = (sessionId) => {
     if (sessionId === activeSessionId) {
-      if (isMobile) setIsSidebarOpen(false);
       return;
     }
     if (isStreaming) {
@@ -517,9 +518,6 @@ const App = () => {
     }
     newCreatedSessionIdRef.current = null;
     setActiveSessionId(sessionId);
-    if (isMobile) {
-      setIsSidebarOpen(false);
-    }
   };
 
   const handleDeleteSession = async (sessionId) => {
@@ -875,7 +873,7 @@ const App = () => {
     <div className="flex h-[100dvh] w-screen overflow-hidden bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
       {isMobile && isSidebarOpen && (
         <div
-          onClick={() => setIsSidebarOpen(false)}
+          aria-hidden="true"
           className="fixed inset-0 z-30 bg-black/50 backdrop-blur-xs"
         />
       )}

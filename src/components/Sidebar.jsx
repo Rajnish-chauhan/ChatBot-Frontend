@@ -56,6 +56,10 @@ export default function Sidebar({
     setEditingTitle("");
   };
 
+  const actionVisibilityClass = isMobile
+    ? "opacity-100"
+    : "opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100";
+
   return (
     <aside
       className={`h-[100dvh] flex flex-col border-r transition-[width] duration-200 select-none ${
@@ -76,12 +80,13 @@ export default function Sidebar({
           </div>
         </div>
 
-        {onToggle && (
+        {(onToggle || (isMobile && onClose)) && (
           <button
             type="button"
             onClick={isMobile && onClose ? onClose : onToggle}
             className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-200/70 dark:hover:bg-zinc-800/80 transition-colors"
-            title="Toggle Sidebar"
+            title={isMobile ? "Close sidebar" : "Toggle Sidebar"}
+            aria-label={isMobile ? "Close sidebar" : "Toggle Sidebar"}
           >
             {isMobile ? <X size={18} /> : <PanelLeft size={18} />}
           </button>
@@ -137,7 +142,10 @@ export default function Sidebar({
                       onChange={(e) => setEditingTitle(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") submitRename(e, s.id);
-                        if (e.key === "Escape") setEditingSessionId(null);
+                        if (e.key === "Escape") {
+                          setEditingSessionId(null);
+                          setEditingTitle("");
+                        }
                       }}
                       onBlur={(e) => submitRename(e, s.id)}
                       className="w-full bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 text-xs px-2 py-1 rounded border border-blue-500 focus:outline-none"
@@ -151,9 +159,11 @@ export default function Sidebar({
                   {isEditing ? (
                     <button
                       type="button"
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={(e) => submitRename(e, s.id)}
-                      className="p-1 text-emerald-600 dark:text-emerald-400 hover:opacity-80 rounded-md"
+                      className="p-1.5 md:p-1 text-emerald-600 dark:text-emerald-400 hover:opacity-80 rounded-md"
                       title="Save title"
+                      aria-label="Save chat title"
                     >
                       <Check size={14} />
                     </button>
@@ -161,8 +171,9 @@ export default function Sidebar({
                     <button
                       type="button"
                       onClick={(e) => startEditing(e, s)}
-                      className="opacity-0 group-hover:opacity-100 p-1 text-zinc-400 hover:text-blue-500 rounded-md hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-opacity"
+                      className={`${actionVisibilityClass} p-1.5 md:p-1 text-zinc-500 dark:text-zinc-400 hover:text-blue-500 active:text-blue-500 rounded-md hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-opacity`}
                       title="Rename chat"
+                      aria-label="Rename chat"
                     >
                       <Pencil size={13} />
                     </button>
@@ -170,12 +181,20 @@ export default function Sidebar({
 
                   <button
                     type="button"
+                    onMouseDown={(e) => {
+                      if (isEditing) e.preventDefault();
+                    }}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (isEditing) {
+                        setEditingSessionId(null);
+                        setEditingTitle("");
+                      }
                       onDeleteSession(s.id);
                     }}
-                    className="opacity-0 group-hover:opacity-100 p-1 text-zinc-400 hover:text-red-500 rounded-md hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-opacity"
+                    className={`${isEditing ? "opacity-100" : actionVisibilityClass} p-1.5 md:p-1 text-zinc-500 dark:text-zinc-400 hover:text-red-500 active:text-red-500 rounded-md hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-opacity`}
                     title="Delete chat"
+                    aria-label="Delete chat"
                   >
                     <Trash2 size={14} />
                   </button>
